@@ -1,0 +1,60 @@
+{
+  "_doc": "Copy to config.json. Fill in llm.base_url and the model names at kickoff. Secrets go in env vars: FACTORY_API_KEY (and optionally FACTORY_BASE_URL, FACTORY_MODEL). max_standards_chars: lower it (e.g. 6000) for small-context models; standards are then cut down to their MUST rules.",
+  "llm": {
+    "base_url": "http://localhost:11434/v1",
+    "models": {
+      "default": [
+        "qwen2.5-coder:7b"
+      ],
+      "analyze": [
+        "qwen2.5-coder:7b"
+      ],
+      "plan": [
+        "qwen2.5-coder:7b"
+      ],
+      "build": [
+        "qwen2.5-coder:7b"
+      ],
+      "fix": [
+        "qwen2.5-coder:7b"
+      ],
+      "review": [
+        "qwen2.5-coder:7b"
+      ]
+    },
+    "temperature": 0,
+    "max_tokens": 18000,
+    "timeout_s": 300,
+    "retries": 4
+  },
+  "commands": {
+    "install": "",
+    "build": "",
+    "lint": "",
+    "test": ""
+  },
+  "branch": true,
+  "max_tasks": 8,
+  "max_fix_attempts": 3,
+  "max_context_chars": 60000,
+  "check_timeout_s": 600,
+  "install_timeout_s": 900,
+  "min_seconds_per_task": 240,
+  "cr_globs": [
+    "CHANGE_REQUEST*.md",
+    "change-requests/*.md",
+    "change_requests/*.md",
+    "~/Desktop/CR/*.md"
+  ],
+  "cr_command": "",
+  "watch_until": "16:15",
+  "watch_interval_s": 30,
+  "hard_stop": "16:25",
+  "max_standards_chars": 16000,
+  "org": {
+    "_comment": "Your company's packages and URLs, filled into standards/*.md and rules.json. The Sunset package is also found in the target repo's package.json.",
+    "sunset_package": "@your-scope/sunset-ui",
+    "npm_registry": "https://npm.example.com/",
+    "potato_url": "https://potato.example.com"
+  }
+}

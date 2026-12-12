@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Software Factory</title>
+<style>
+:root{
+  --bg:#f5f6f8;--panel:#fff;--line:#e4e7ec;--line2:#eef0f3;--text:#14181f;--muted:#646d79;--faint:#9aa2ad;
+  --accent:#4256d8;--accent-soft:#eef0fd;--ok:#1f8a4c;--ok-soft:#e8f5ee;--bad:#c4322f;--bad-soft:#fdeeee;
+  --warn:#a86500;--warn-soft:#fff4e2;--paid:#9a5b00;--radius:12px;--shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+button{font:inherit;cursor:pointer}
+input,select,textarea{font:inherit;color:inherit}
+a{color:var(--accent)}
+code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--line2);padding:1px 5px;border-radius:4px}
+
+/* layout */
+.app{display:grid;grid-template-columns:264px 1fr;height:100vh}
+aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.brand{display:flex;align-items:center;gap:10px;padding:18px 18px 14px}
+.logo{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#4256d8,#7b5cf0);display:grid;place-items:center;color:#fff;font-weight:700}
+.brand b{font-size:15px}.brand small{display:block;color:var(--muted);font-size:12px;margin-top:-2px}
+.newbtn{margin:0 14px 10px;padding:10px;border-radius:9px;border:0;background:var(--accent);color:#fff;font-weight:600}
+.newbtn:hover{filter:brightness(1.07)}
+.side-h{padding:10px 18px 6px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--faint);font-weight:600}
+#runs{overflow:auto;flex:1;padding:0 8px 8px}
+.run{padding:10px 10px 9px;border-radius:9px;cursor:pointer;margin-bottom:2px;border:1px solid transparent}
+.run:hover{background:#f6f7f9}.run.sel{background:var(--accent-soft);border-color:#dfe3fb}
+.run-top{display:flex;align-items:center;gap:8px}.run-top b{font-size:13px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.run small{color:var(--muted);font-size:12px}
+.mini{height:4px;border-radius:9px;background:var(--line2);margin:6px 0 4px;overflow:hidden}.mini i{display:block;height:100%;background:var(--accent)}
+.provbar{border-top:1px solid var(--line);padding:12px 14px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.provbar .lbl{font-size:12px;color:var(--muted);width:100%;display:flex;justify-content:space-between}
+main{overflow:auto;min-width:0}
+.wrap{max-width:1080px;margin:0 auto;padding:28px 36px 60px}
+
+/* generic */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+.pad{padding:18px 20px}
+h1{font-size:22px;margin:0;letter-spacing:-.01em}h2{font-size:16px;margin:0}
+.muted{color:var(--muted)}.faint{color:var(--faint)}.small{font-size:12px}
+.btn{padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;font-weight:500;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:#f7f8fa}.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}.btn.primary:hover{filter:brightness(1.07)}
+.btn.danger{color:var(--bad)}.btn.big{padding:12px 22px;font-size:15px}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--accent)}
+.input,textarea.input,select.input{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:#fff;outline:none}
+.input:focus{border-color:#aab4f0;box-shadow:0 0 0 3px var(--accent-soft)}
+label.f{display:block;font-weight:600;font-size:13px;margin:14px 0 6px}label.f span{font-weight:400;color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--faint);flex:none}
+.dot.ok{background:var(--ok)}.dot.run{background:var(--accent);animation:pulse 1.4s infinite}.dot.bad{background:var(--bad)}.dot.warn{background:#e0a400}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(66,86,216,.5)}70%{box-shadow:0 0 0 7px rgba(66,86,216,0)}100%{box-shadow:0 0 0 0 rgba(66,86,216,0)}}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:99px;font-size:11.5px;font-weight:600;background:var(--line2);color:var(--muted);white-space:nowrap}
+.badge.free{background:var(--ok-soft);color:var(--ok)}.badge.paid{background:var(--warn-soft);color:var(--paid)}
+.badge.run{background:var(--accent-soft);color:var(--accent)}.badge.ok{background:var(--ok-soft);color:var(--ok)}.badge.bad{background:var(--bad-soft);color:var(--bad)}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:99px;border:1px solid var(--line);background:#fff;font-size:12.5px;cursor:pointer}
+.chip:hover{border-color:#c9cff5;background:var(--accent-soft)}
+.pchip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:2px 8px;border-radius:99px;background:var(--line2);color:var(--muted);cursor:pointer}
+.stars{color:#e0a400;letter-spacing:1px;font-size:11px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.notice{padding:10px 12px;border-radius:8px;font-size:13px;margin-top:12px}
+.notice.warn{background:var(--warn-soft);color:#7a4b00;border:1px solid #f3d39c}
+.notice.bad{background:var(--bad-soft);color:var(--bad);border:1px solid #f3c4c3}
+.notice.info{background:var(--accent-soft);color:#2d3ea8;border:1px solid #dfe3fb}
+
+/* wizard */
+.steps{display:flex;gap:6px;margin:18px 0 18px}
+.step{flex:1;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#fff;cursor:pointer;color:var(--muted)}
+.step .n{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--line2);font-size:12px;font-weight:700}
+.step.on{border-color:#c9cff5;background:var(--accent-soft);color:var(--text)}.step.on .n{background:var(--accent);color:#fff}
+.step.done .n{background:var(--ok);color:#fff}
+.step b{font-size:13px}.step small{display:block;font-size:11.5px;color:var(--muted);margin-top:-2px}
+.pane{display:none}.pane.on{display:block;animation:fade .18s ease}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+textarea.req{min-height:190px;resize:vertical;line-height:1.55}
+.reqfoot{display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:12px;flex-wrap:wrap}
+.drop{margin-top:12px;border:1.5px dashed #cfd4dc;border-radius:10px;padding:16px;text-align:center;color:var(--muted);transition:.15s}
+.drop.over{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.files{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.nav{display:flex;justify-content:space-between;align-items:center;margin-top:18px}
+.starters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.starter{border:1.5px solid var(--line);border-radius:12px;padding:16px;cursor:pointer;background:#fff;position:relative;transition:.12s}
+.starter:hover{border-color:#c9cff5}.starter.on{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.starter .ic{font-size:24px}.starter b{display:block;margin:6px 0 2px}
+.starter .tick{position:absolute;top:10px;right:12px;color:var(--accent);font-weight:700;display:none}.starter.on .tick{display:block}
+.range{display:flex;align-items:center;gap:12px}.range input{flex:1;accent-color:var(--accent)}.range output{min-width:74px;text-align:right;font-weight:600}
+
+/* team */
+.presets{display:flex;gap:6px;flex-wrap:wrap;background:var(--line2);padding:4px;border-radius:10px;width:fit-content}
+.preset{border:0;background:transparent;padding:7px 12px;border-radius:7px;font-weight:500;color:var(--muted)}
+.preset:hover{color:var(--text)}.preset.on{background:#fff;color:var(--text);box-shadow:var(--shadow)}
+.team{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+.agent{min-width:0;border:1px solid var(--line);border-radius:12px;padding:14px;background:#fff;cursor:pointer;transition:.12s;position:relative}
+.agent:hover{border-color:#c9cff5;box-shadow:0 2px 10px rgba(66,86,216,.08)}
+.agent .top{display:flex;align-items:center;gap:8px}.agent .ic{font-size:18px}.agent .nm{font-weight:650;flex:1}
+.agent .grp{font-size:11px;color:var(--faint);text-transform:uppercase;letter-spacing:.05em}
+.agent .does{color:var(--muted);font-size:12.5px;margin:6px 0 10px;min-height:36px}
+.agent .model{display:flex;align-items:center;gap:8px;padding:8px 10px;background:#f8f9fb;border-radius:8px;border:1px solid var(--line2)}
+.agent .model b{font-size:13px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent .fb{font-size:12px;color:var(--muted);margin-top:6px}
+.agent .warnmark{position:absolute;top:10px;right:12px;color:var(--warn);font-size:12px;font-weight:600}
+.teamtools{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+
+/* review */
+.summary{display:grid;grid-template-columns:160px 1fr;gap:8px 16px;font-size:13.5px}
+.summary dt{color:var(--muted)}.summary dd{margin:0}
+.req-excerpt{white-space:pre-wrap;max-height:120px;overflow:auto;background:#f8f9fb;border:1px solid var(--line2);border-radius:8px;padding:10px;font-size:13px}
+
+/* modal */
+.scrim{position:fixed;inset:0;background:rgba(16,24,40,.35);display:none;align-items:flex-start;justify-content:center;padding:6vh 16px;z-index:20}
+.scrim.on{display:flex;animation:fade .15s}
+.modal{background:#fff;border-radius:14px;width:min(720px,100%);max-height:86vh;display:flex;flex-direction:column;box-shadow:0 20px 50px rgba(16,24,40,.25)}
+.modal header{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.modal header h2{flex:1}.modal .body{padding:14px 20px;overflow:auto}.modal footer{padding:12px 20px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px}
+.x{border:0;background:transparent;font-size:20px;color:var(--muted);line-height:1}
+.mgroup{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--faint);font-weight:700;margin:14px 0 6px}
+.mitem{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line2);border-radius:10px;margin-bottom:6px;cursor:pointer}
+.mitem:hover{border-color:#c9cff5;background:#fafbff}.mitem.on{border-color:var(--accent);background:var(--accent-soft)}
+.mitem .t{flex:1;min-width:0}.mitem .t b{display:block}.mitem .t small{color:var(--muted)}
+.prow{display:grid;grid-template-columns:190px 1fr 1fr auto;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line2)}
+.prow .pn{display:flex;flex-direction:column;gap:2px}.prow .pn b{display:flex;align-items:center;gap:6px}
+.pres{grid-column:2/-1;font-size:12px}
+
+/* run view */
+.rhead{display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.rhead .t{flex:1;min-width:240px}.rhead .acts{display:flex;gap:8px;flex-wrap:wrap}
+.stages{display:flex;align-items:center;margin:20px 0 4px;overflow-x:auto;padding-bottom:4px}
+.stg{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:84px;flex:1}
+.stg .c{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--line);background:#fff;color:var(--faint);font-size:14px;font-weight:700;transition:.2s}
+.stg span{font-size:12px;color:var(--faint);font-weight:600}
+.stg.done .c{background:var(--ok);border-color:var(--ok);color:#fff}.stg.done span{color:var(--text)}
+.stg.cur .c{border-color:var(--accent);color:var(--accent);animation:pulse 1.4s infinite}.stg.cur span{color:var(--accent)}
+.stg.bad .c{background:var(--bad);border-color:var(--bad);color:#fff}
+.stg.warn .c{background:#e0a400;border-color:#e0a400;color:#fff}.stg.warn span{color:var(--warn)}
+.badge.warn{background:var(--warn-soft);color:var(--paid)}
+.bar{flex:1;height:2px;background:var(--line);min-width:14px;margin-bottom:20px}.bar.done{background:var(--ok)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}
+.stat{padding:14px 16px;display:flex;align-items:center;gap:14px}
+.stat .v{font-size:20px;font-weight:700;letter-spacing:-.01em}.stat .k{font-size:12px;color:var(--muted)}
+.ring{--p:0;width:52px;height:52px;border-radius:50%;background:conic-gradient(var(--accent) calc(var(--p)*1%),var(--line2) 0);display:grid;place-items:center;flex:none}
+.ring i{width:40px;height:40px;border-radius:50%;background:#fff;display:grid;place-items:center;font-style:normal;font-size:12px;font-weight:700}
+.now{margin-top:14px;padding:12px 16px;display:flex;align-items:center;gap:12px}
+.now .ev{font:12px ui-monospace,Menlo,monospace;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.wrap.full{height:100vh;display:flex;flex-direction:column;padding:20px 28px 16px;max-width:1320px}
+.sumcard{margin-top:12px;padding:12px 16px}
+.sumcard .stages{margin:0}.sumcard .stg .c{width:26px;height:26px;font-size:12px}.sumcard .stg span{font-size:11.5px}.sumcard .bar{margin-bottom:18px}
+.sumrow{display:flex;gap:10px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--line2);flex-wrap:wrap}
+.sumrow .stat{padding:0 14px 0 0;border-right:1px solid var(--line2);gap:10px}.sumrow .stat:last-of-type{border-right:0}
+.sumrow .stat .v{font-size:16px}.sumrow .ring{width:40px;height:40px}.sumrow .ring i{width:32px;height:32px;font-size:10px}
+.rpane pre.log{max-height:calc(100vh - 400px);min-height:240px}
+.sumrow .now{margin:0;padding:0;flex:1;min-width:260px;overflow:hidden}.sumrow .now b{overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+.run-tabs{margin-top:12px;flex:none;overflow-x:auto}
+.rpane{flex:1;min-height:0;overflow:auto;margin-top:12px;padding-bottom:4px}
+.tabcount{font-size:11px;background:var(--line2);color:var(--muted);border-radius:99px;padding:0 7px;margin-left:5px}
+.tab.on .tabcount{background:var(--accent-soft);color:var(--accent)}
+.cols{display:grid;grid-template-columns:1.35fr 1fr;gap:16px;margin-top:16px;align-items:start}
+.sec-h{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line2)}
+.task{padding:11px 18px;border-bottom:1px solid var(--line2);cursor:pointer}
+.task:last-child{border-bottom:0}.task:hover{background:#fafbfc}
+.task .l{display:flex;align-items:center;gap:10px}.task .id{font:600 12px ui-monospace,Menlo,monospace;color:var(--muted);min-width:64px}
+.task .ti{flex:1;font-weight:500}.task .meta{font-size:12px;color:var(--muted);white-space:nowrap}
+.task .more{display:none;margin:8px 0 2px 74px;font-size:12.5px;color:var(--muted)}.task.open .more{display:block}
+.task .more pre{margin:6px 0 0;max-height:180px}
+.st-icon{width:20px;text-align:center}
+.crit{padding:10px 18px;border-bottom:1px solid var(--line2);display:flex;gap:10px;font-size:13px}.crit:last-child{border-bottom:0}
+.crit small{display:block;color:var(--muted);font-size:12px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-top:20px}
+.tab{padding:10px 14px;border:0;background:transparent;color:var(--muted);font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab.on{color:var(--accent);border-bottom-color:var(--accent)}
+pre.log{background:#0f1218;color:#cfd6df;padding:14px;border-radius:10px;overflow:auto;max-height:460px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;margin:0}
+pre.log .ok{color:#6fd39b}.pre.log .bad,pre.log .bad{color:#ff8a80}pre.log .ev{color:#9fb4ff}pre.log .t{color:#6b7584}
+.report{font-size:13.5px}.report h1{font-size:18px}.report h2{font-size:15px;margin-top:22px}.report table{border-collapse:collapse;width:100%;font-size:12.5px;margin:8px 0}
+.report td,.report th{border-bottom:1px solid var(--line2);padding:6px 8px;text-align:left;vertical-align:top}.report blockquote{margin:6px 0;padding-left:12px;border-left:3px solid var(--line);color:var(--muted)}
+.report pre{background:#f6f7f9;padding:10px;border-radius:8px;overflow:auto;font-size:12px}
+table.u{border-collapse:collapse;width:100%;font-size:13px}table.u td,table.u th{padding:9px 10px;border-bottom:1px solid var(--line2);text-align:left}table.u th{color:var(--muted);font-weight:600;font-size:12px}
+.empty{padding:28px;text-align:center;color:var(--muted)}
+.board{display:grid;grid-template-columns:repeat(var(--cols,4),minmax(200px,1fr));gap:12px;align-items:start;overflow-x:auto}
+.bcol{background:#eef0f4;border-radius:12px;padding:10px;min-height:120px}
+.bcol h3{margin:2px 4px 10px;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between;align-items:center}
+.bcol h3 .n{background:#fff;border-radius:99px;padding:0 8px;font-size:11.5px;color:var(--text)}
+.bcol.todo h3{color:#5b6573}.bcol.doing h3{color:var(--accent)}.bcol.done h3{color:var(--ok)}.bcol.failed h3{color:var(--bad)}
+.kcard{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 11px;margin-bottom:8px;cursor:pointer;box-shadow:var(--shadow);transition:.12s}
+.kcard:hover{border-color:#c9cff5;transform:translateY(-1px)}
+.kcard .ti{font-weight:500;font-size:13px;line-height:1.35;margin:4px 0 8px}
+.kcard .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
+.kcard .key{font:600 11.5px ui-monospace,Menlo,monospace;color:var(--accent)}
+.kcard .who{margin-left:auto;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--line2);font-size:12px}
+.kcard.doing{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.kcard.failed{border-left:3px solid var(--bad)}.kcard.done{border-left:3px solid var(--ok)}
+.tl{list-style:none;margin:8px 0 0;padding:0;border-left:2px solid var(--line);margin-left:6px}
+.tl li{position:relative;padding:0 0 10px 16px;font-size:13px}
+.tl li:before{content:"";position:absolute;left:-6px;top:5px;width:10px;height:10px;border-radius:50%;background:var(--faint)}
+.tl li.ok:before{background:var(--ok)}.tl li.bad:before{background:var(--bad)}.tl li.run:before{background:var(--accent)}
+.tl time{color:var(--faint);font-size:11.5px;margin-right:6px;font-variant-numeric:tabular-nums}
+.kv{display:grid;grid-template-columns:120px 1fr;gap:6px 12px;font-size:13px;margin:10px 0}.kv dt{color:var(--muted)}.kv dd{margin:0}
+.toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(20px);background:#14181f;color:#fff;padding:10px 16px;border-radius:10px;opacity:0;transition:.2s;z-index:40;font-size:13px}
+.toast.on{opacity:1;transform:translateX(-50%)}
+@media (max-width:1000px){.app{grid-template-columns:1fr}aside{display:none}.team,.starters{grid-template-columns:1fr 1fr}.cols,.stats{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand"><div class="logo">SF</div><div><b>Software Factory</b><small>plan · build · test · report</small></div></div>
+    <button class="newbtn" onclick="showNew()">＋ New task</button>
+    <div class="side-h">Runs</div>
+    <div id="runs"></div>
+    <div class="provbar" id="provbar"></div>
+  </aside>
+  <main><div class="wrap" id="main"></div></main>
+</div>
+
+<div class="scrim" id="scrim" onclick="if(event.target===this)closeModal()"><div class="modal" id="modal"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ---------- basics ---------- */
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path,body){const r=await fetch(path,body!==undefined?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+  const j=await r.json().catch(()=>({error:r.statusText}));if(!r.ok)throw new Error(j.error||r.statusText);return j}
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),2600)}
+const fmtDur=s=>{s=Math.max(0,Math.round(s));const m=Math.floor(s/60);return m>=60?`${Math.floor(m/60)}h ${m%60}m`:`${m}m ${String(s%60).padStart(2,'0')}s`};
+const ago=ts=>{const d=(Date.now()/1000-ts);return d<60?'just now':d<3600?Math.round(d/60)+' min ago':d<86400?Math.round(d/3600)+' h ago':Math.round(d/86400)+' d ago'};
+
+let META=null,S=null,CAT=null,LOADED={},SEL=null,TIMER=null,LISTTIMER=null;
+const AG_ICON={analyst:'🧭',planner:'🗺️',coder:'💻',fixer:'🔧',tester:'🧪',uat:'✅'};
+const AG_GROUP={analyst:'Business analysis',planner:'Business analysis',coder:'Coding',fixer:'Coding',tester:'Testing',uat:'Final UAT'};
+const DOES={analyst:'Reads the requirement; writes acceptance criteria and assumptions',planner:'Breaks the work into tasks; re-plans on change requests',
+ coder:'Writes the code for each task',fixer:'Repairs code when build, lint, tests or standards fail',tester:'Writes independent acceptance tests from the requirement',
+ uat:'Final review against every criterion; raises fix tasks'};
+const STARTER_IC={'python-web':'🐍','nextjs-sunset':'⚛️','native-mobile':'📱','existing':'📦'};
+const STARTER_TXT={'python-web':'Small web app on the Python standard library, with unittest. Best for quick apps.',
+ 'nextjs-sunset':'Company stack: Next.js, Sunset UI, Potato-ready, Vitest. Same as tomorrow.','native-mobile':'Android (Kotlin, Jetpack Compose) and iOS (Swift, SwiftUI) apps with the same screens; unit tests on both. Opens in the simulators. Mac only.',
+ 'existing':'Clone a git URL or use a folder on this Mac, e.g. the forked buildathon repo.'};
+const EXAMPLES={'Weather app':'A weather app. The home page has a city search box. Searching shows the current temperature, wind speed and a 3-day forecast for that city, using the free Open-Meteo API (no key). Show a clear message if the city is not found or the API is down. Add unit tests with the API mocked.',
+ 'To-do API':'A to-do list JSON API. Endpoints: GET /api/todos lists todos, POST /api/todos creates one (title required, max 200 chars), PATCH /api/todos/<id> marks done or renames, DELETE /api/todos/<id> deletes. Keep data in memory. Return clear 400/404 errors as JSON. Add unit tests for every endpoint and error case.',
+ 'Expense tracker':'An expense tracker page. Users add an expense (amount > 0, category, date). The page lists this month\'s expenses newest first and shows the total per category. Invalid input shows a clear message next to the field. Add unit tests for the calculations and validation.'};
+
+/* ---------- catalog helpers ---------- */
+const provOf=id=>id&&id.includes('::')?id.split('::')[0]:'ollama';
+const pInfo=p=>(CAT.providers[p]||{label:p,tier:'free'});
+const tierOf=id=>pInfo(provOf(id)).tier||'free';
+const mName=id=>(id||'').split('::').slice(1).join('::')||id;
+const entry=id=>CAT.models.find(m=>m.id===id)||{id,label:mName(id),quality:0,note:'loaded from '+pInfo(provOf(id)).label};
+const stars=q=>q?`<span class="stars">${'★'.repeat(q)}${'☆'.repeat(5-q)}</span>`:'';
+function provReady(p){const c=CAT.providers[p]||{},sp=S.providers[p]||{};return !!sp.base_url&&(!c.needs_key||sp.has_api_key)}
+function allModels(){const seen=new Set(),out=[];for(const m of CAT.models){seen.add(m.id);out.push(m)}
+  for(const [p,list] of Object.entries(LOADED))for(const n of list){const id=p+'::'+n;if(!seen.has(id)){seen.add(id);out.push({id,label:n,quality:0,note:'loaded from '+pInfo(p).label})}}
+  return out}
+
+/* ---------- sidebar ---------- */
+async function loadRuns(){let runs=[];try{runs=await api('/api/runs')}catch(e){return}
+  $('#runs').innerHTML=runs.length?runs.map(r=>{const pct=r.total?Math.round(100*r.done/r.total):0;
+    const st=r.running?'run':r.fatal||r.phase==='stopped'?'bad':r.phase==='done'?(r.failed?'warn':'ok'):'';
+    return `<div class="run ${r.name===SEL?'sel':''}" onclick="openRun('${r.name}')"><div class="run-top"><span class="dot ${st}"></span><b>${esc(r.name)}</b></div>
+    <div class="mini"><i style="width:${pct}%"></i></div><small>${r.done}/${r.total} tasks${r.failed?` · ${r.failed} failed`:''} · ${r.running?esc(r.stage||r.phase):ago(r.started_ts||0)}</small></div>`}).join('')
+    :'<div class="empty small">No runs yet.<br>Start one with “New task”.</div>'}
+function renderProvbar(){$('#provbar').innerHTML=`<div class="lbl"><span>Model providers</span><a href="#" onclick="openProviders();return false">Set up</a></div>`+
+  Object.entries(CAT.providers).map(([k,p])=>`<span class="pchip" title="${esc(p.label)}" onclick="openProviders()"><span class="dot ${provReady(k)?'ok':''}"></span>${esc(p.label.split(' (')[0].replace(' on this Mac',''))}</span>`).join('')}
+
+async function loadMeta(){META=await api('/api/meta');S=META.settings;CAT=META.catalog;renderProvbar()}
+
+/* ---------- new task wizard ---------- */
+let W=null, STEP=1;
+function freshWizard(){return {req:'',name:'',tpl:'python-web',source:'',minutes:30,watch:0,cmds:{test:'',build:'',lint:'',install:''},
+  agents:JSON.parse(JSON.stringify(S.agents)),files:[],remember:true,preset:null,
+  design:'',designFor:'',designMeta:null,questions:[],answers:{},uiNotes:'',useDesign:true,designing:false}}
+async function showNew(){SEL=null;$('#main').classList.remove('full');if(location.hash.startsWith('#run/'))history.replaceState(null,'',location.pathname);clearInterval(TIMER);if(!META)await loadMeta();if(!W)W=freshWizard();STEP=1;loadRuns();renderWizard()}
+function renderWizard(){
+  const steps=[['What to build','Describe it or drop files'],['Starter','Where the code lives'],['Team','Models for each agent'],['Design','High-level design & UI questions'],['Launch','Check and start']];
+  $('#main').innerHTML=`<h1>New task</h1><p class="muted" style="margin:4px 0 0">The factory analyses, plans, codes, tests and reports with nobody at the keyboard.</p>
+  <div class="steps">${steps.map(([t,s],i)=>`<div class="step ${STEP===i+1?'on':''} ${STEP>i+1?'done':''}" onclick="go(${i+1})"><span class="n">${STEP>i+1?'✓':i+1}</span><div><b>${t}</b><small>${s}</small></div></div>`).join('')}</div>
+  <div class="card pad">
+   <div class="pane ${STEP===1?'on':''}" id="p1">${paneWhat()}</div>
+   <div class="pane ${STEP===2?'on':''}" id="p2">${paneStarter()}</div>
+   <div class="pane ${STEP===3?'on':''}" id="p3">${paneTeam()}</div>
+   <div class="pane ${STEP===4?'on':''}" id="p4">${paneDesign()}</div>
+   <div class="pane ${STEP===5?'on':''}" id="p5">${paneLaunch()}</div>
+  </div>`;
+  wireDrop();
+}
+function go(n){if(n>1&&STEP===1&&!validWhat())return;STEP=n;renderWizard();window.scrollTo(0,0)}
+function validWhat(){W.req=$('#req')?$('#req').value:W.req;W.name=$('#pname')?$('#pname').value:W.name;
+  if(W.req.trim().length<15){toast('Describe what to build first (a few sentences).');$('#req')&&$('#req').focus();return false}return true}
+
+function paneWhat(){return `<h2>What should it build?</h2>
+  <p class="muted small" style="margin:4px 0 10px">Write it like a ticket: what the user can do, the rules, and what “done” means. Short and specific works best.</p>
+  <textarea class="input req" id="req" oninput="W.req=this.value;$('#rc').textContent=this.value.length.toLocaleString()+' characters'" placeholder="Example: A weather app. The home page has a city search box…">${esc(W.req)}</textarea>
+  <div class="reqfoot"><div style="display:flex;gap:6px;flex-wrap:wrap"><span class="muted small" style="align-self:center">Try an example:</span>
+   ${Object.keys(EXAMPLES).map(k=>`<span class="chip" onclick="useExample('${k}')">${esc(k)}</span>`).join('')}</div><span class="faint small" id="rc">${W.req.length.toLocaleString()} characters</span></div>
+  <div class="drop" id="drop">📎 Drop requirement documents here, or <button class="btn ghost" onclick="$('#files').click()">choose files</button>
+   <input type="file" id="files" multiple hidden accept=".md,.markdown,.txt,.pdf,.docx,.doc,.rtf,.odt,.html,.htm,.json,.yaml,.yml,.csv,.feature" onchange="addFiles(this.files);this.value=''">
+   <div class="small faint">PDF · Word · RTF · Markdown · text · HTML · JSON · YAML · CSV — read on this Mac only</div></div>
+  <div class="files" id="filelist">${fileChips()}</div>
+  <label class="f">Project name <span>(optional)</span></label><input class="input" id="pname" value="${esc(W.name)}" oninput="W.name=this.value" placeholder="weather-app">
+  <div class="nav"><span></span><button class="btn primary" onclick="go(2)">Next: starter →</button></div>`}
+function useExample(k){W.req=EXAMPLES[k];$('#req').value=W.req;$('#rc').textContent=W.req.length.toLocaleString()+' characters';if(!W.name){W.name=k.toLowerCase().replace(/[^a-z0-9]+/g,'-');$('#pname').value=W.name}}
+function fileChips(){return W.files.map((u,i)=>`<span class="chip">📄 ${esc(u.name)} <span class="faint">${u.chars.toLocaleString()} chars${u.truncated?' · cut':''}</span> <span onclick="removeFile(${i})" title="Remove">✕</span></span>`).join('')}
+function removeFile(i){const u=W.files.splice(i,1)[0];W.req=W.req.replace('## From '+u.name+'\n\n'+u.text,'').trim();$('#req').value=W.req;$('#filelist').innerHTML=fileChips()}
+function wireDrop(){const d=$('#drop');if(!d)return;['dragenter','dragover'].forEach(e=>d.addEventListener(e,ev=>{ev.preventDefault();d.classList.add('over')}));
+  ['dragleave','drop'].forEach(e=>d.addEventListener(e,ev=>{ev.preventDefault();d.classList.remove('over')}));d.addEventListener('drop',ev=>addFiles(ev.dataTransfer.files))}
+const toB64=f=>new Promise((ok,bad)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]||'');r.onerror=bad;r.readAsDataURL(f)});
+async function addFiles(list){for(const f of list){toast('Reading '+f.name+'…');
+  try{const j=await api('/api/extract',{name:f.name,data:await toB64(f)});W.files.push(j);
+   W.req=(($('#req').value||'').trim()?$('#req').value.trim()+'\n\n':'')+'## From '+j.name+'\n\n'+j.text;$('#req').value=W.req;
+   $('#rc').textContent=W.req.length.toLocaleString()+' characters';toast('Added '+j.name+(j.truncated?' (cut to 30,000 characters)':''))}
+  catch(e){toast(e.message)}}$('#filelist').innerHTML=fileChips()}
+
+function paneStarter(){return `<h2>Choose a starter</h2><p class="muted small" style="margin:4px 0 12px">The factory builds on top of this. It already has a working test command, so every change is checked.</p>
+  <div class="starters">${META.templates.map(t=>`<div class="starter ${W.tpl===t.id?'on':''}" onclick="W.tpl='${t.id}';renderWizard()"><span class="tick">✓</span>
+   <div class="ic">${STARTER_IC[t.id]||'📁'}</div><b>${esc(t.label.split(' (')[0])}</b><div class="muted small">${esc(STARTER_TXT[t.id]||t.label)}</div></div>`).join('')}</div>
+  ${W.tpl==='existing'?`<label class="f">Repository <span>(git URL to clone, or a folder on this Mac)</span></label><input class="input" value="${esc(W.source)}" oninput="W.source=this.value" placeholder="https://github.com/org/repo.git  or  ~/code/my-repo" onchange="renderWizard()">
+   ${/^https:\/\//.test(W.source.trim())?`<label class="f">Access token <span>(only for a private repository)</span></label><input class="input" type="password" autocomplete="off" value="${esc(W.token||'')}" oninput="W.token=this.value" placeholder="${S.has_git_token?'•••• saved (leave empty to keep)':'github_pat_… or ghp_…'}">
+    <div class="faint small">A GitHub token that can read the repo (fine-grained: Contents → Read-only). It is used only to clone, and kept on this Mac in the dashboard settings.</div>`:''}`:''}
+  <div class="row" style="margin-top:6px">
+   <div><label class="f">Time limit</label><div class="range"><input type="range" min="10" max="120" step="5" value="${W.minutes}" oninput="W.minutes=+this.value;this.nextElementSibling.value=this.value+' min'"><output>${W.minutes} min</output></div>
+    <div class="faint small">The factory stops itself and writes the report by then.</div></div>
+   <div><label class="f">Keep watching for change requests</label><div class="range"><input type="range" min="0" max="60" step="5" value="${W.watch}" oninput="W.watch=+this.value;this.nextElementSibling.value=+this.value?this.value+' min':'off'"><output>${W.watch?W.watch+' min':'off'}</output></div>
+    <div class="faint small">After finishing early, it waits this long for a CHANGE_REQUEST file.</div></div></div>
+  <details style="margin-top:14px"><summary class="muted">Commands (optional — detected automatically)</summary>
+   <div class="row">${['test','build','lint','install'].map(k=>`<div><label class="f">${k[0].toUpperCase()+k.slice(1)} command</label><input class="input" value="${esc(W.cmds[k])}" oninput="W.cmds['${k}']=this.value" placeholder="leave empty to detect"></div>`).join('')}</div></details>
+  <div class="nav"><button class="btn" onclick="go(1)">← Back</button><button class="btn primary" onclick="go(3)">Next: team →</button></div>`}
+
+function teamIssues(){const need=new Set();let paid=false;
+  for(const a in W.agents){for(const id of [W.agents[a].model,W.agents[a].fallback].filter(Boolean)){if(!provReady(provOf(id)))need.add(provOf(id));if(tierOf(id)==='paid')paid=true}}
+  return {need:[...need],paid,same:W.agents.coder.model===W.agents.tester.model}}
+function paneTeam(){const iss=teamIssues();
+  return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap"><div><h2>Your AI team</h2>
+   <p class="muted small" style="margin:4px 0 0">Click an agent to change its model. Quick setups fill all six at once.</p></div>
+   <div class="presets">${Object.entries(CAT.presets).map(([k,p])=>`<button class="preset ${W.preset===k?'on':''}" onclick="applyPreset('${k}')">${esc(p.label)}</button>`).join('')}</div></div>
+  <div class="team">${Object.keys(META.agents).map(a=>{const g=W.agents[a],m=entry(g.model),t=tierOf(g.model),ok=provReady(provOf(g.model));
+   return `<div class="agent" onclick="pickModel('${a}')">${ok?'':'<span class="warnmark">needs setup</span>'}
+    <div class="top"><span class="ic">${AG_ICON[a]}</span><span class="nm">${esc(META.agents[a])}</span></div><div class="grp">${esc(AG_GROUP[a])}</div>
+    <div class="does">${esc(DOES[a])}</div>
+    <div class="model">${stars(m.quality)}<b title="${esc(m.label)}">${esc(m.label)}</b><span class="badge ${t}">${t}</span></div>
+    <div class="fb">${g.fallback?`Fallback: ${esc(entry(g.fallback).label)}`:'<span class="faint">No fallback</span>'} · <a href="#" onclick="event.stopPropagation();pickModel('${a}',true);return false">${g.fallback?'change':'add'}</a></div></div>`}).join('')}</div>
+  <div class="teamtools"><button class="btn" onclick="pickModel('*')">Use one model for all agents…</button><button class="btn" onclick="openProviders()">⚙︎ Providers &amp; keys</button></div>
+  ${iss.need.length?`<div class="notice bad">Needs setup before starting: ${iss.need.map(p=>`<b>${esc(pInfo(p).label)}</b>`).join(', ')}. <a href="#" onclick="openProviders();return false">Add URL / key →</a></div>`:''}
+  ${iss.paid?`<div class="notice warn">⚠️ Paid models selected. Buildathon rule: during the run only the organisers' free models are allowed. Use paid for practice and comparison only.</div>`:''}
+  ${iss.same?`<div class="notice info">Tip: give the Tester a different model than the Coder, so the acceptance tests are written independently.</div>`:''}
+  <div class="nav"><button class="btn" onclick="go(2)">← Back</button><button class="btn primary" onclick="go(4)">Next: design →</button></div>`}
+function applyPreset(k){const p=CAT.presets[k];for(const a in W.agents){W.agents[a]={model:p.agents[a]||W.agents[a].model,fallback:(p.fallback||{})[a]||''}}W.preset=k;renderWizard()}
+
+function paneLaunch(){const iss=teamIssues(),t=META.templates.find(x=>x.id===W.tpl)||{label:W.tpl};
+  const usedProv=[...new Set(Object.values(W.agents).flatMap(g=>[g.model,g.fallback]).filter(Boolean).map(provOf))];
+  return `<h2>Ready to launch</h2><p class="muted small" style="margin:4px 0 14px">Check the summary. Once started, nobody needs to touch it.</p>
+  <dl class="summary"><dt>Requirement</dt><dd><div class="req-excerpt">${esc(W.req.slice(0,1200))}${W.req.length>1200?'…':''}</div>${W.files.length?`<div class="small muted" style="margin-top:4px">From ${W.files.length} file(s): ${W.files.map(f=>esc(f.name)).join(', ')}</div>`:''}</dd>
+   <dt>Project</dt><dd>${esc(W.name||'(named from the requirement)')}</dd>
+   <dt>Starter</dt><dd>${STARTER_IC[W.tpl]||''} ${esc(t.label)}${W.tpl==='existing'?` — <code>${esc(W.source||'not set')}</code>`:''}</dd>
+   <dt>Design</dt><dd>${W.design&&W.useDesign?`High-level design included${W.designMeta&&W.designMeta.screens?` · ${W.designMeta.screens} screen(s)`:''}${W.questions.length?` · ${W.questions.length} UI/business question(s) answered or assumed`:''}`:'<span class="faint">No high-level design (the factory works from the requirement text only)</span>'}${W.uiNotes.trim()?' · extra UI notes':''}</dd>
+   <dt>Time</dt><dd>${W.minutes} min limit${W.watch?` · watches for change requests for ${W.watch} min`:''}</dd>
+   <dt>Team</dt><dd>${Object.keys(META.agents).map(a=>`<div>${AG_ICON[a]} <b>${esc(META.agents[a])}</b>: ${esc(entry(W.agents[a].model).label)} <span class="badge ${tierOf(W.agents[a].model)}">${tierOf(W.agents[a].model)}</span></div>`).join('')}</dd>
+   <dt>Providers</dt><dd>${usedProv.map(p=>`<span class="pchip"><span class="dot ${provReady(p)?'ok':'bad'}"></span>${esc(pInfo(p).label)}</span>`).join(' ')}</dd></dl>
+  ${iss.need.length?`<div class="notice bad">Set up ${iss.need.map(p=>esc(pInfo(p).label)).join(', ')} first. <a href="#" onclick="openProviders();return false">Open providers →</a></div>`:''}
+  <label style="display:flex;gap:8px;align-items:center;margin-top:16px"><input type="checkbox" ${W.remember?'checked':''} onchange="W.remember=this.checked"> Remember this team as my default</label>
+  <div class="nav"><button class="btn" onclick="go(4)">← Back</button><button class="btn primary big" id="go" onclick="launch()" ${iss.need.length?'disabled':''}>🚀 Start factory</button></div>`}
+/* ---------- high-level design from the BRD ---------- */
+function paneDesign(){const stale=W.design&&W.designFor!==W.req,m=W.designMeta||{};
+  const intro=`<h2>High-level design</h2><p class="muted small" style="margin:4px 0 12px">The Business analyst (${esc(entry(W.agents.analyst.model).label)}) reads your BRD and proposes the screens, user flows, API and data, and asks you about anything the BRD leaves open, UI details first. You review it; it is added to the requirement so the factory builds exactly that. One model call. Optional.</p>`;
+  if(W.designing)return intro+`<div class="notice info">⏳ The Business analyst is reading the BRD and drafting the design… this can take a minute on free models.</div>`;
+  if(!W.design)return intro+`<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn primary" onclick="makeDesign()">✨ Create high-level design</button></div>
+   <label class="f" style="margin-top:16px">UI notes <span>(optional: screens, fields, buttons, layout; or paste a description of your Figma design)</span></label>
+   <textarea class="input" style="min-height:90px" oninput="W.uiNotes=this.value" placeholder="Example: Home page lists todos with a checkbox and Delete button; an Add box at the top; done items struck through.">${esc(W.uiNotes)}</textarea>
+   <div class="nav"><button class="btn" onclick="go(3)">← Back</button><button class="btn" onclick="go(5)">Skip: start without a design →</button></div>`;
+  return intro+`${stale?`<div class="notice warn">The requirement changed after this design was made. <a href="#" onclick="makeDesign();return false">Re-create it</a> or edit it below.</div>`:''}
+   ${m.has_ui===false?`<div class="notice info">The analyst found <b>no screens</b> in this BRD (API or service only). If you want a UI, describe it under UI notes below or answer the questions, then press Re-create.</div>`:''}
+   ${W.questions.length?`<div class="card pad" style="margin-bottom:14px"><h3 style="margin:0 0 4px">Questions for you</h3><p class="muted small" style="margin:0 0 10px">The BRD does not say. Leave an answer blank to accept the suggestion.</p>
+    ${W.questions.map((q,i)=>`<div style="margin-bottom:12px"><label class="f">${q.topic==='ui'?'🖥️ ':'📋 '}${esc(q.question)}${q.why?` <span>${esc(q.why)}</span>`:''}</label>
+     <div style="display:flex;gap:8px"><input class="input" value="${esc(W.answers[i]||'')}" oninput="W.answers[${i}]=this.value" placeholder="${esc(q.suggestion?'Suggested: '+q.suggestion:'Your answer')}">${q.suggestion?`<button class="btn" onclick="W.answers[${i}]=W.questions[${i}].suggestion;renderWizard()">Use suggestion</button>`:''}</div></div>`).join('')}</div>`:''}
+   <label class="f">UI notes <span>(optional: anything else about screens, fields, layout, or a description of your Figma design)</span></label>
+   <textarea class="input" style="min-height:70px" oninput="W.uiNotes=this.value">${esc(W.uiNotes)}</textarea>
+   <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px"><label class="f" style="margin:0">Design <span>(edit freely${m.model?` · drafted by ${esc(m.model)}`:''})</span></label>
+    <label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" ${W.useDesign?'checked':''} onchange="W.useDesign=this.checked;renderWizard()"> Include in the requirement</label></div>
+   <textarea class="input req" style="min-height:320px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px" oninput="W.design=this.value">${esc(W.design)}</textarea>
+   <div class="nav"><button class="btn" onclick="go(3)">← Back</button><span style="display:flex;gap:8px"><button class="btn" onclick="makeDesign()">↻ Re-create</button><button class="btn primary" onclick="go(5)">Next: review →</button></span></div>`}
+async function makeDesign(){
+  if(W.design&&!confirm('Make a new design? Your edits to the current design and your answers will be replaced.'))return;
+  W.designing=true;renderWizard();
+  const notes=W.uiNotes.trim()?'\n\n## UI notes from the person\n\n'+W.uiNotes.trim():'';
+  try{const j=await api('/api/design',{requirement:W.req+notes,template:W.tpl,agents:W.agents});
+   Object.assign(W,{design:j.design,designFor:W.req,questions:j.questions,answers:{},useDesign:true,
+    designMeta:{has_ui:j.has_ui,screens:j.screens,model:j.model}});
+   toast(j.questions.length?`Design ready · ${j.questions.length} question(s) for you`:'Design ready')}
+  catch(e){toast(e.message)}
+  W.designing=false;renderWizard()}
+function fullRequirement(){let r=W.req.trim();
+  if(W.design&&W.useDesign)r+='\n\n## High-level design (reviewed by the person)\n\n'+W.design.trim();
+  const qa=W.questions.map((q,i)=>{const a=(W.answers[i]||'').trim();return a||q.suggestion?`- ${q.question}\n  Answer: ${a||q.suggestion}${a?'':' (suggested default, accepted)'}`:''}).filter(Boolean);
+  if(qa.length||W.uiNotes.trim())r+='\n\n## UI details (answers from the person; these override the design)\n\n'+qa.join('\n')+(W.uiNotes.trim()?(qa.length?'\n\n':'')+W.uiNotes.trim():'');
+  return r}
+async function launch(){const b=$('#go');b.disabled=true;b.textContent='Setting up…';
+  try{const j=await api('/api/runs',{requirement:fullRequirement(),name:W.name,template:W.tpl,source:W.source.trim(),git_token:(W.token||'').trim(),minutes:W.minutes,watch_minutes:W.watch,
+    cmd_test:W.cmds.test,cmd_build:W.cmds.build,cmd_lint:W.cmds.lint,cmd_install:W.cmds.install,agents:W.agents,save_default:W.remember,
+    files:W.files.map(u=>({name:u.name,text:u.text}))});
+   if(W.remember){S.agents=JSON.parse(JSON.stringify(W.agents))}if((W.token||'').trim())S.has_git_token=true;W=null;toast('Factory started');openRun(j.name)}
+  catch(e){toast(e.message);b.disabled=false;b.textContent='🚀 Start factory'}}
+
+/* ---------- model picker ---------- */
+let PICK=null;
+function pickModel(agent,fallback){PICK={agent,fallback:!!fallback,q:''};drawPicker();openModal()}
+function drawPicker(){const a=PICK.agent,cur=a==='*'?null:(PICK.fallback?W.agents[a].fallback:W.agents[a].model);
+  const title=a==='*'?'One model for all six agents':(PICK.fallback?'Fallback for ':'Model for ')+META.agents[a];
+  const q=PICK.q.toLowerCase(),list=allModels().filter(m=>!q||(m.label+' '+m.id+' '+(m.note||'')).toLowerCase().includes(q));
+  const grp=(name,items)=>items.length?`<div class="mgroup">${name}</div>`+items.sort((x,y)=>(y.quality||0)-(x.quality||0)).map(m=>{const p=provOf(m.id),t=tierOf(m.id);
+    return `<div class="mitem ${m.id===cur?'on':''}" onclick="choose('${esc(m.id)}')">${stars(m.quality)||'<span class="faint small">live</span>'}
+     <div class="t"><b>${esc(m.label)}</b><small>${esc(pInfo(p).label)}${m.note?' · '+esc(m.note):''}</small></div>
+     ${provReady(p)?'':'<span class="badge bad">needs key</span>'}<span class="badge ${t}">${t}</span></div>`}).join(''):'';
+  $('#modal').innerHTML=`<header><h2>${esc(title)}</h2><button class="x" onclick="closeModal()">×</button></header>
+   <div class="body"><input class="input" id="msearch" placeholder="Search models…" value="${esc(PICK.q)}" oninput="PICK.q=this.value;drawPicker();const i=$('#msearch');i.focus();i.setSelectionRange(i.value.length,i.value.length)">
+   ${PICK.fallback?`<div class="mitem ${!cur?'on':''}" style="margin-top:12px" onclick="choose('')"><div class="t"><b>No fallback</b><small>If the model fails, the task fails</small></div></div>`:''}
+   ${grp('Free — best first',list.filter(m=>tierOf(m.id)==='free'))}${grp('Paid — best first',list.filter(m=>tierOf(m.id)==='paid'))}
+   ${list.length?'':'<div class="empty">No models match.</div>'}
+   <div class="small muted" style="margin-top:10px">Don't see the organisers' models? Open <a href="#" onclick="openProviders();return false">Providers</a>, paste their URL and key, and press Test.</div></div>`}
+function choose(id){const a=PICK.agent;if(a==='*'){for(const k in W.agents)W.agents[k].model=id}else if(PICK.fallback)W.agents[a].fallback=id;else W.agents[a].model=id;
+  W.preset=null;closeModal();renderWizard()}
+function openModal(){$('#scrim').classList.add('on')}
+function closeModal(){$('#scrim').classList.remove('on');CARD=null}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
+
+/* ---------- providers ---------- */
+function openProviders(){const paid=CAT.models.filter(m=>tierOf(m.id)==='paid');
+  $('#modal').innerHTML=`<header><h2>Providers &amp; keys</h2><button class="x" onclick="closeModal()">×</button></header><div class="body">
+   <p class="muted small" style="margin-top:0">Any OpenAI-compatible endpoint works. Keys are stored only on this Mac (outside the project folders) and never committed.</p>
+   ${Object.entries(CAT.providers).map(([k,p])=>{const sp=S.providers[k]||{};return `<div class="prow">
+    <div class="pn"><b><span class="dot ${provReady(k)?'ok':''}"></span>${esc(p.label)}</b><span><span class="badge ${p.tier}">${p.tier}</span>${p.signup?` <a class="small" href="${esc(p.signup)}" target="_blank">${p.needs_key?'get key':'website'} ↗</a>`:''}</span></div>
+    <input class="input" id="purl_${k}" value="${esc(sp.base_url||'')}" placeholder="${k==='event'?'URL from the organisers':'https://…/v1'}">
+    <input class="input" id="pkey_${k}" type="password" autocomplete="off" placeholder="${p.needs_key?(sp.has_api_key?'•••• saved (leave empty to keep)':'API key'):'no key needed'}">
+    <button class="btn" onclick="testProv('${k}')">Test</button><div class="pres" id="pres_${k}"></div></div>`}).join('')}
+   <h3 style="font-size:14px;margin:20px 0 4px">Event status screen (Factory Floor)</h3><p class="muted small" style="margin:0 0 8px">Each run sends its stages, a heartbeat every minute and <b>done</b> at the end. Leave the URL empty to send nothing.</p>
+   <div class="prow"><div class="pn"><b><span class="dot ${S.floor&&S.floor.url&&S.floor.has_token?'ok':''}"></span>Factory Floor</b><span></span></div>
+    <input class="input" id="floor_url" value="${esc((S.floor||{}).url||'')}" placeholder="https://…/v1/events">
+    <input class="input" id="floor_token" type="password" autocomplete="off" placeholder="${(S.floor||{}).has_token?'•••• saved (leave empty to keep)':'team token (ft_…)'}"><span></span><div class="pres"></div></div>
+   ${paid.length?`<h3 style="font-size:14px;margin:20px 0 4px">Paid model prices</h3><p class="muted small" style="margin:0 0 8px">USD per 1M tokens, from the provider's pricing page. Used only for the cost estimate.</p>
+   <table class="u"><tr><th>Model</th><th>Input</th><th>Output</th></tr>${paid.map(m=>{const pr=S.prices[m.id]||{};return `<tr><td>${esc(m.label)}</td>
+    <td><input class="input price" data-id="${esc(m.id)}" data-k="in" type="number" step="0.01" value="${pr.in??''}"></td><td><input class="input price" data-id="${esc(m.id)}" data-k="out" type="number" step="0.01" value="${pr.out??''}"></td></tr>`}).join('')}</table>`:''}
+  </div><footer><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" onclick="saveProviders()">Save</button></footer>`;openModal()}
+function providerForm(){const providers={},prices={};for(const k in CAT.providers)providers[k]={base_url:$('#purl_'+k).value,api_key:$('#pkey_'+k).value};
+  $$('.price').forEach(i=>{const id=i.dataset.id;prices[id]=prices[id]||{};prices[id][i.dataset.k]=i.value===''?null:Number(i.value)});
+  return {providers,prices,floor:{url:$('#floor_url').value,token:$('#floor_token').value}}}
+async function testProv(k){const r=$('#pres_'+k);r.innerHTML='<span class="muted">Testing…</span>';
+  try{const j=await api('/api/models',{provider:k,base_url:$('#purl_'+k).value,api_key:$('#pkey_'+k).value});LOADED[k]=j.models;
+   const gone=CAT.models.filter(m=>provOf(m.id)===k&&!j.models.includes(mName(m.id)));
+   r.innerHTML=`<span style="color:var(--ok)">✓ Connected · ${j.models.length} models</span>${gone.length?` <span class="muted">· not offered any more: ${gone.map(m=>esc(m.label)).join(', ')}</span>`:''}`}
+  catch(e){r.innerHTML=`<span style="color:var(--bad)">✕ ${esc(e.message)}</span>`}}
+async function saveProviders(){try{const j=await api('/api/settings',providerForm());S=j.settings;renderProvbar();closeModal();toast('Providers saved');
+  if(!SEL&&W)renderWizard()}catch(e){toast(e.message)}}
+
+/* ---------- run view ---------- */
+const STAGES=[['setup','Setup'],['analyze','Analyse'],['plan','Plan'],['build','Build'],['test','Accept. tests'],['review','Review'],['done','Done']];
+const ICON={done:'✅',failed:'❌',pending:'⏳',in_progress:'🔧',skipped:'⏭️',dropped:'🗑️',no_change:'➖'};
+let SCREENS='',RTAB='board',OPEN=new Set(),LAST=null,CARD=null,VIEW=localStorage.getItem('taskView')||'board';
+function openRun(name){SEL=name;history.replaceState(null,'','#run/'+encodeURIComponent(name));RTAB='board';CARD=null;OPEN=new Set();LAST=null;clearInterval(TIMER);loadRuns();
+  $('#main').classList.add('full');
+  $('#main').innerHTML=`<div id="r_head"></div>
+  <div class="card sumcard"><div class="stages" id="r_stages"></div><div class="sumrow"><div id="r_stats" style="display:contents"></div><div class="now" id="r_now"></div></div></div>
+  <div class="tabs run-tabs" id="r_tabs"></div>
+  <div class="rpane" id="p_board"><div class="card"><div class="sec-h"><h2>Tasks</h2><span style="display:flex;gap:12px;align-items:center"><span class="muted small" id="r_bcount"></span>
+    <span class="presets" style="padding:3px"><button class="preset" id="v_board" onclick="setView('board')">▦ Board</button><button class="preset" id="v_list" onclick="setView('list')">☰ List</button></span></span></div>
+    <div id="r_board" style="padding:14px"></div><div id="r_tasks"></div></div></div>
+  <div class="rpane" id="p_crit"><div class="card"><div class="sec-h"><h2>Acceptance criteria</h2><span class="muted small" id="r_ccount"></span></div><div id="r_crit"></div></div></div>
+  <div class="rpane" id="p_cr"><div class="card pad" id="r_cr" style="max-width:760px"></div></div>
+  <div class="rpane" id="p_other"><div id="r_tab"></div></div>`;
+  tick(true);TIMER=setInterval(tick,2500)}
+async function tick(first){if(!SEL)return;let x;try{x=await api('/api/runs/'+SEL)}catch(e){return}LAST=x;
+  if(first||Math.random()<.35)loadRuns();
+  const running=x.running,pct=x.total?Math.round(100*x.done/x.total):0,elapsed=(x.finished?Date.parse(x.finished)/1000:Date.now()/1000)-x.started_ts;
+  const crit=x.criteria||[],met=crit.filter(c=>c.mark==='✅').length,allMet=crit.length>0&&met===crit.length;
+  const status=running?`<span class="badge run"><span class="dot run"></span> Running</span>`:x.fatal?`<span class="badge bad">Crashed</span>`
+   :x.phase==='done'?(allMet?`<span class="badge ok">Finished · all criteria met</span>`:`<span class="badge warn">Finished · ${met} of ${crit.length} criteria met</span>`):`<span class="badge bad">${esc(x.phase)}</span>`;
+  $('#r_head').innerHTML=`<div class="rhead"><div class="t"><div style="display:flex;align-items:center;gap:10px"><h1>${esc(x.name)}</h1>${status}</div>
+   <div class="muted small" style="margin-top:4px">${STARTER_IC[x.template]||''} ${esc(x.template)} · started ${esc(x.created)}${x.retries?` · retried ${x.retries}×`:''} · <code>${esc(x.repo)}</code></div></div>
+   <div class="acts">${running?`<button class="btn danger" onclick="act('stop')">■ Stop</button>`:''}${x.can_retry?`<button class="btn primary" onclick="retryRun()" title="Try the failed and skipped tasks again (and the acceptance tests, if they did not pass). Done tasks are kept. Uses the models currently chosen on the Agents step.">↻ Retry failed</button>`:''}<button class="btn" onclick="act('open')">📂 Open folder</button>${running?'':`<button class="btn danger" onclick="askDelete()" title="Remove this app from the dashboard, and its project folder if you choose">🗑 Delete</button>`}
+   ${x.launches&&x.can_try&&!running?(x.launch&&x.launch.running?`<button class="btn" disabled>⏳ Opening in simulators…</button>`:`<button class="btn primary" onclick="tryApp()" title="Builds both apps and opens them in the iPhone simulator and the Android emulator">📱 Open in simulators</button>`):''}
+   ${x.can_try&&!x.launches&&!running?(x.app_url?`<a class="btn primary" href="${x.app_url}" target="_blank">Open app ↗</a><button class="btn" onclick="act('stop_app')">Stop app</button>`:`<button class="btn primary" onclick="tryApp()">▶ Try the app</button>`):''}</div></div>
+   ${x.fatal?`<div class="notice bad">The run crashed: <code>${esc(x.fatal)}</code></div>`:''}`;
+  SCREENS=x.launch&&!x.launch.running&&x.launch.last?`<div class="notice ${x.launch.ok?'info':'bad'}">${x.launch.ok?'📱 Opened in the iPhone simulator and the Android emulator.':'📱 Opening in the simulators failed: <code>'+esc(x.launch.last)+'</code> (full log: <code>~/factory-projects/.runs/'+esc(x.name)+'/app.log</code>)'}
+    ${Object.keys(x.launch.shots||{}).length?`<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px">${Object.entries(x.launch.shots).map(([k,t])=>`<figure style="margin:0;text-align:center"><a href="/api/runs/${esc(x.name)}/screen/${k}.png?t=${t}" target="_blank"><img src="/api/runs/${esc(x.name)}/screen/${k}.png?t=${t}" alt="${k} screenshot" style="height:420px;border-radius:18px;border:1px solid var(--line)"></a><figcaption class="small muted">${k==='ios'?' iPhone':'🤖 Android'}</figcaption></figure>`).join('')}</div>`:''}</div>`:'';
+  const order=STAGES.map(s=>s[0]),cur=x.stage==='watch'?'review':x.stage,ci=Math.max(0,order.indexOf(cur));
+  $('#r_stages').innerHTML=STAGES.map(([k,l],i)=>{const done=i<ci||(x.phase==='done'&&!running),isCur=i===ci&&running;
+   const bad=!running&&x.phase!=='done'&&i===ci,warn=k==='done'&&!running&&x.phase==='done'&&!allMet;
+   return `${i?`<div class="bar ${done||isCur?'done':''}"></div>`:''}<div class="stg ${done&&!warn?'done':''} ${isCur?'cur':''} ${bad?'bad':''} ${warn?'warn':''}"><div class="c">${warn?'!':done?'✓':bad?'!':i+1}</div><span>${warn?'Done · gaps':l}</span></div>`}).join('')+
+   (x.stage==='watch'&&running?`<div class="bar done"></div><div class="stg cur"><div class="c">👀</div><span>Waiting for CR</span></div>`:'');
+  const u=x.usage||{},cost=u.cost_usd?'$'+u.cost_usd.toFixed(3):'free';
+  $('#r_stats').innerHTML=`<div class="stat"><div class="ring" style="--p:${pct}"><i>${pct}%</i></div><div><div class="v">${x.done}/${x.total}</div><div class="k">tasks done${x.failed?` · <span style="color:var(--bad)">${x.failed} failed</span>`:''}</div></div></div>
+   <div class="stat"><div><div class="v">${fmtDur(elapsed)}</div><div class="k">elapsed of ${x.minutes} min${running?` · ${fmtDur(Math.max(0,x.minutes*60-elapsed))} left`:''}</div></div></div>
+   <div class="stat"><div><div class="v">${(x.criteria||[]).filter(c=>c.mark==='✅').length}/${(x.criteria||[]).length}</div><div class="k">criteria met</div></div></div>
+   <div class="stat"><div><div class="v">${u.calls||0}</div><div class="k">model calls · ${cost}</div></div></div>`;
+  const ct=x.current_task;
+  $('#r_now').innerHTML=running?`<span class="dot run"></span><b style="white-space:nowrap">${ct?`Working on ${esc(ct.id)}: ${esc(ct.title)}${ct.attempts?` (attempt ${ct.attempts+1})`:''}`:esc(stageText(x.stage))}</b><span class="ev">${esc(x.last_event)}</span>`
+   :`<span class="dot ${x.phase==='done'?(allMet?'ok':'warn'):'bad'}"></span><b>${x.phase==='done'?(allMet?'Run finished: every criterion met.':'Run finished with gaps.'):'Run stopped.'}</b><span class="ev">${esc(x.acceptance?'Acceptance tests: '+x.acceptance:x.last_event)}</span>`;
+  $('#r_tasks').innerHTML=x.tasks.length?x.tasks.map(t=>`<div class="task ${OPEN.has(t.id)?'open':''}" onclick="toggleTask('${esc(t.id)}')">
+   <div class="l"><span class="st-icon">${ICON[t.status]||'•'}</span><span class="id">${esc(t.id)}</span><span class="ti">${esc(t.title)}</span>
+   ${t.cr?`<span class="badge warn" style="background:var(--warn-soft);color:var(--paid)">CR${t.cr}</span>`:''}<span class="meta">${t.attempts?t.attempts+' tr'+(t.attempts>1?'ies':'y'):''}${t.commit?` · <code>${esc(t.commit)}</code>`:''}</span></div>
+   <div class="more">${esc(t.description||'')}${t.error?`<pre class="log">${esc(t.error)}</pre>`:''}${canRetryTask(t)?`<div style="margin-top:8px"><button class="btn primary" onclick="event.stopPropagation();retryTask('${esc(t.id)}')">↻ Retry this task</button></div>`:''}</div></div>`).join('')
+   :`<div class="empty">${running?'The analyst and planner are working… tasks appear here shortly.':'No tasks.'}</div>`;
+  const board=VIEW==='board';$('#v_board').classList.toggle('on',board);$('#v_list').classList.toggle('on',!board);
+  $('#r_board').style.display=board?'':'none';$('#r_bcount').textContent=`${x.done} done · ${x.failed} failed · ${x.total-x.done-x.failed} other`;
+  $('#r_tasks').style.display=board?'none':'';
+  if(board){$('#r_board').innerHTML=boardHtml(x,running);if(CARD)drawCard()}
+  $('#r_ccount').textContent=crit.length?`${crit.filter(c=>c.mark==='✅').length} of ${crit.length} met`:'';
+  $('#r_crit').innerHTML=crit.length?crit.map(c=>`<div class="crit"><span>${c.mark}</span><div>${esc(c.text)}${c.evidence?`<small>${esc(c.evidence)}</small>`:''}</div></div>`).join('')
+   :`<div class="empty small">Criteria appear after analysis. Verdicts are checked by code, not taken from the model.</div>`;
+  if(!$('#crtext')||first){$('#r_cr').innerHTML=`<h2>Change request</h2><p class="muted small" style="margin:4px 0 8px">Like the 3:30 change: the factory picks it up between tasks and re-plans.</p>
+   <textarea class="input" id="crtext" style="min-height:76px" placeholder="e.g. Also show humidity, and let the user switch °C / °F."></textarea>
+   <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><span class="small muted" id="crlist"></span><button class="btn" id="crbtn" onclick="sendCR()">Send change request</button></div>`}
+  $('#crtext').disabled=!running;$('#crbtn').disabled=!running;
+  $('#crlist').innerHTML=(x.change_requests||[]).map(c=>`CR${c.n} at ${esc(c.received)} → ${esc(c.added.join(', ')||'no tasks')}`).join('<br>')||(running?'':'Start a new run to apply changes.');
+  const ns=(x.tasks||[]).length,nc=crit.length;
+  const tabs=[['board','Tasks',ns?`${x.done}/${ns}`:''],['crit','Criteria',nc?`${met}/${nc}`:''],['cr','Change request',(x.change_requests||[]).length||''],
+   ...(SCREENS?[['screens','App screens','']]:[]),['tasks','Assumptions',(x.assumptions||[]).length||''],['log','Live log',''],['report','Report',''],['agents','Agents & cost',''],['req','Requirement','']];
+  if(!tabs.some(t=>t[0]===RTAB))RTAB='board';
+  $('#r_tabs').innerHTML=tabs.map(([k,l,n])=>`<button class="tab ${RTAB===k?'on':''}" onclick="RTAB='${k}';tick()">${l}${n!==''?`<span class="tabcount">${n}</span>`:''}</button>`).join('');
+  for(const k of ['board','crit','cr'])$('#p_'+k).style.display=RTAB===k?'':'none';
+  $('#p_other').style.display=['board','crit','cr'].includes(RTAB)?'none':'';
+  renderTab(x)}
+function stageText(s){return {setup:'Setting up the project and running baseline checks…',analyze:'Business analyst is reading the requirement…',plan:'Planner is breaking the work into tasks…',
+  build:'Building…',test:'Tester is writing independent acceptance tests…',review:'Final UAT reviewer is checking every criterion…',watch:'All done — waiting for change requests…'}[s]||s}
+function toggleTask(id){OPEN.has(id)?OPEN.delete(id):OPEN.add(id);tick()}
+function renderTab(x){const el=$('#r_tab');
+  if(['board','crit','cr'].includes(RTAB))return;
+  if(RTAB==='screens'){el.innerHTML=SCREENS;return}
+  if(RTAB==='tasks'){el.innerHTML=`<div class="card pad"><h2>Assumptions the analyst made</h2>${(x.assumptions||[]).length?`<ul style="margin:8px 0 0;padding-left:18px">${x.assumptions.map(a=>`<li>${esc(a)}</li>`).join('')}</ul>`:'<p class="muted small">None yet.</p>'}</div>`;return}
+  if(RTAB==='log'){const prev=$('#logpre'),atBottom=!prev||prev.scrollTop+prev.clientHeight>=prev.scrollHeight-30,verbose=$('#verbose')?$('#verbose').checked:false;
+   const lines=(x.log||'').split('\n').filter(l=>verbose||!/\] (llm |task_start)/.test(l)).map(l=>{const m=l.match(/^(\[\d\d:\d\d:\d\d\]) (\S+)(.*)$/);if(!m)return esc(l);
+    const cls=/done|ok=True|pass/.test(m[2]+m[3])?'ok':/fail|error|fatal|revert/.test(m[2]+m[3])?'bad':'ev';return `<span class="t">${m[1]}</span> <span class="${cls}">${esc(m[2])}</span>${esc(m[3])}`});
+   el.innerHTML=`<label class="small muted" style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="verbose" ${verbose?'checked':''} onchange="tick()"> Show every model call</label><pre class="log" id="logpre">${lines.join('\n')}</pre>`;
+   const p=$('#logpre');if(atBottom)p.scrollTop=p.scrollHeight;return}
+  if(RTAB==='report'){el.innerHTML=`<div class="card pad report">${md(x.report)||'<div class="empty">The report appears after the first step.</div>'}</div>`;return}
+  if(RTAB==='req'){el.innerHTML=`<div class="card pad"><div class="req-excerpt" style="max-height:none">${esc(x.requirement)}</div></div>`;return}
+  const u=x.usage||{},money=c=>c?'$'+c.toFixed(4):'free';
+  el.innerHTML=`<div class="card"><table class="u"><tr><th>Agent</th><th>Model chosen</th><th>Used (calls)</th><th>Calls</th><th>Tokens in / out</th><th>Time</th><th>Cost</th></tr>
+   ${(x.agents||[]).map(a=>`<tr><td><b>${esc(a.agent)}</b></td><td>${esc(entry(a.model||'').label)} <span class="badge ${a.tier}">${esc(a.tier)}</span>${a.fallback?`<div class="small muted">fallback: ${esc(entry(a.fallback).label)}</div>`:''}</td>
+    <td class="small">${Object.entries(a.models).map(([m,n])=>esc(m)+' ×'+n).join('<br>')||'<span class="faint">not called yet</span>'}</td><td>${a.calls}</td>
+    <td>${a.prompt_tokens.toLocaleString()} / ${a.completion_tokens.toLocaleString()}</td><td>${Math.round(a.seconds)}s</td><td>${money(a.cost_usd)}</td></tr>`).join('')}
+   <tr><td><b>Total</b></td><td></td><td></td><td><b>${u.calls||0}</b></td><td><b>${(u.prompt_tokens||0).toLocaleString()} / ${(u.completion_tokens||0).toLocaleString()}</b></td><td><b>${Math.round(u.seconds||0)}s</b></td><td><b>${money(u.cost_usd)}</b></td></tr></table></div>
+   <p class="muted small">Token counts come from the model server. Cost uses the paid prices set under Providers; free models cost $0.</p>`}
+/* ---------- Jira-style board ---------- */
+const BCOLS=[['todo','To do',['pending','skipped']],['doing','In progress',['in_progress']],['done','Done',['done','no_change']],['failed','Failed',['failed']],['dropped',"Won't do",['dropped']]];
+function boardHtml(x,running){const ts=x.tasks||[];
+  if(!ts.length)return `<div><div class="empty">${running?'The analyst and planner are working… cards appear here shortly.':'No tasks.'}</div></div>`;
+  const cols=BCOLS.filter(c=>c[0]!=='dropped'||ts.some(t=>t.status==='dropped'));
+  return `<div class="board" style="--cols:${cols.length}">${cols.map(([k,l,sts])=>{const list=ts.filter(t=>sts.includes(t.status));
+   return `<div class="bcol ${k}"><h3>${l}<span class="n">${list.length}</span></h3>${list.map(t=>kcard(t,running)).join('')||'<div class="faint small" style="padding:6px 4px">Nothing here</div>'}</div>`}).join('')}</div>
+   <p class="muted small" style="margin:8px 0 0">Cards move by themselves as the factory works. Click a card for its details and history.</p>`}
+function kcard(t,running){const doing=t.status==='in_progress'&&running;
+  const who=t.status==='in_progress'?(t.attempts?'🔧':'💻'):t.status==='done'?'✅':t.status==='failed'?'❌':t.status==='skipped'?'⏭️':'';
+  return `<div class="kcard ${doing?'doing':''} ${t.status==='failed'?'failed':''} ${t.status==='done'?'done':''}" onclick="openCard('${esc(t.id)}')">
+   <div class="row"><span class="key">${esc(t.id)}</span>${t.cr?`<span class="badge warn">CR${t.cr}</span>`:''}${t.status==='skipped'?'<span class="badge">skipped</span>':''}</div>
+   <div class="ti">${esc(t.title)}</div>
+   <div class="row">${doing?`<span class="dot run"></span> ${t.attempts?'fixing · try '+(t.attempts+1):'coding'}`:t.attempts?`${t.attempts} tr${t.attempts>1?'ies':'y'}`:''}${t.commit?` · <code>${esc(t.commit)}</code>`:''}
+   ${who?`<span class="who" title="${t.status==='in_progress'?(t.attempts?'Fixer':'Coder'):esc(t.status)}">${who}</span>`:''}</div></div>`}
+function hm(t){return t?String(t).slice(11,16):''}
+function histLine(h){const a=h.attempt?` (try ${h.attempt})`:'';
+  switch(h.event){
+   case 'task_start':return ['run','Started'];
+   case 'retry':return ['run','Retry requested: fresh attempts'];
+   case 'task_check':return h.ok?['ok','Checks passed'+a]:['bad',`Checks failed${a}: ${h.changed||0} file${h.changed===1?'':'s'} changed${h.apply_errors?`, ${h.apply_errors} edit${h.apply_errors>1?'s':''} didn't apply`:''}`];
+   case 'task_done':return ['ok','Done'+(h.commit?' · commit '+h.commit:'')];
+   case 'task_failed':return ['bad','Gave up'+(h.attempts?` after ${h.attempts} tries`:'')+'; its changes were undone'];
+   case 'need_files':return ['','Asked to see more files'+(h.files?': '+h.files:'')];
+   case 'need_missing_files':return ['','Asked for files that don\'t exist yet'+(h.files?': '+h.files:'')];
+   case 'need_known_files':return ['bad','Asked for files it already had'+a];
+   case 'no_edits':return ['bad','Reply had no code changes'+a];
+   default:return ['',h.event.replace(/_/g,' ')+a]}}
+function setView(v){VIEW=v;localStorage.setItem('taskView',v);tick()}
+function openCard(id){CARD=id;drawCard();openModal()}
+function drawCard(){const t=(LAST&&LAST.tasks||[]).find(x=>x.id===CARD);if(!t){closeModal();CARD=null;return}
+  const st={pending:'To do',skipped:'To do (skipped: out of time)',in_progress:'In progress',done:'Done',no_change:'Done (no change needed)',failed:'Failed',dropped:"Won't do"}[t.status]||t.status;
+  const hist=(t.history||[]).map(h=>{const [c,txt]=histLine(h);return `<li class="${c}"><time>${esc(hm(h.t))}</time>${esc(txt)}</li>`}).join('');
+  $('#modal').innerHTML=`<header><span class="key" style="font:600 13px ui-monospace,Menlo,monospace;color:var(--accent)">${esc(t.id)}</span><h2 style="font-size:16px">${esc(t.title)}</h2><button class="x" onclick="CARD=null;closeModal()">×</button></header>
+   <div class="body"><dl class="kv"><dt>Status</dt><dd><span class="badge ${t.status==='done'?'ok':t.status==='failed'?'bad':t.status==='in_progress'?'run':''}">${esc(st)}</span>${t.cr?` <span class="badge warn">from change request ${t.cr}</span>`:''}</dd>
+    <dt>Tries</dt><dd>${t.attempts||0}</dd>${t.commit?`<dt>Commit</dt><dd><code>${esc(t.commit)}</code></dd>`:''}
+    ${t.started?`<dt>Started</dt><dd>${esc(String(t.started).replace('T',' '))}</dd>`:''}${t.finished?`<dt>Finished</dt><dd>${esc(String(t.finished).replace('T',' '))}</dd>`:''}
+    ${(t.files_to_change||[]).length?`<dt>Files</dt><dd>${t.files_to_change.map(f=>`<code>${esc(f)}</code>`).join(' ')}</dd>`:''}
+    ${(t.acceptance||[]).length?`<dt>Criteria</dt><dd>${t.acceptance.map(esc).join(', ')}</dd>`:''}</dl>
+    ${t.description?`<h3 style="font-size:13px;margin:14px 0 4px">Description</h3><div class="small" style="white-space:pre-wrap">${esc(t.description)}</div>`:''}
+    <h3 style="font-size:13px;margin:16px 0 4px">History</h3>${hist?`<ul class="tl">${hist}</ul>`:'<p class="muted small">Nothing yet.</p>'}
+    ${t.status==='failed'&&t.error?`<h3 style="font-size:13px;margin:14px 0 4px">Last problem</h3><pre class="log" style="max-height:220px">${esc(t.error)}</pre>`:''}
+    ${(t.notes||[]).length?`<h3 style="font-size:13px;margin:14px 0 4px">Notes</h3><ul class="small" style="margin:0;padding-left:18px">${t.notes.map(n=>`<li>${esc(n)}</li>`).join('')}</ul>`:''}</div>
+   <footer>${canRetryTask(t)?`<button class="btn primary" onclick="retryTask('${esc(t.id)}')" title="Give just this task a fresh set of attempts. Other failed tasks are left alone. Uses the models currently chosen on the Agents step.">↻ Retry this task</button>`:''}<button class="btn" onclick="CARD=null;closeModal()">Close</button></footer>`}
+function canRetryTask(t){return LAST&&!LAST.running&&['failed','skipped'].includes(t.status)}
+
+/* ---------- delete an app ---------- */
+function askDelete(){const x=LAST;if(!x)return;CARD=null;
+  $('#modal').innerHTML=`<header><h2>Delete ${esc(x.name)}?</h2><button class="x" onclick="closeModal()">×</button></header>
+   <div class="body"><p style="margin-top:0">This removes the app from the dashboard: its tasks, log and report.</p>
+    ${x.own_folder?`<label style="display:flex;gap:8px;align-items:flex-start;margin:12px 0"><input type="checkbox" id="delfiles" checked style="margin-top:3px"><span>Also delete the project folder <code>${esc(x.repo)}</code><br><span class="small muted">The app's code and its git history. This can't be undone.</span></span></label>`
+     :`<div class="notice info" style="margin:12px 0">The project folder <code>${esc(x.repo)}</code> wasn't created by the factory, so it is kept.</div>`}
+    <label class="f">Type <b>${esc(x.name)}</b> to confirm</label><input class="input" id="delname" autocomplete="off" oninput="$('#delgo').disabled=this.value.trim()!=='${esc(x.name)}'"></div>
+   <footer><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="delgo" disabled style="background:var(--bad);border-color:var(--bad)" onclick="doDelete()">Delete</button></footer>`;
+  openModal();setTimeout(()=>$('#delname').focus(),50)}
+async function doDelete(){const name=SEL,files=!!($('#delfiles')&&$('#delfiles').checked);$('#delgo').disabled=true;
+  try{const j=await api('/api/runs/'+name+'/delete',{files});closeModal();clearInterval(TIMER);SEL=null;
+   toast(j.deleted_folder?`Deleted ${name} and its folder`:`Deleted ${name} (folder kept)`);showNew()}
+  catch(e){$('#delgo').disabled=false;toast(e.message)}}
+async function act(a){try{await api('/api/runs/'+SEL+'/'+a,{});toast({stop:'Stopping…',open:'Opened in Finder',stop_app:'App stopped'}[a]||'Done');tick()}catch(e){toast(e.message)}}
+async function retryRun(){const n=(LAST&&LAST.failed)||0;
+  if(!confirm(`Retry this run?\n\n${n?n+' failed task'+(n>1?'s':'')+' will get a fresh set of attempts. ':''}Tasks that are done keep their commits. The current agent models and settings are used, and it makes more model calls (free tiers have daily limits).`))return;
+  try{await api('/api/runs/'+SEL+'/retry',{});toast('Retrying…');tick(true)}catch(e){toast(e.message)}}
+async function retryTask(id){
+  if(!confirm(`Retry ${id}?\n\nIt gets a fresh set of attempts; other failed or skipped tasks are left as they are. Done tasks keep their commits. The current agent models and settings are used.`))return;
+  try{await api('/api/runs/'+SEL+'/retry',{task:id});CARD=null;closeModal();toast('Retrying '+id+'…');tick(true)}catch(e){toast(e.message)}}
+async function tryApp(){const mob=LAST&&LAST.launches;toast(mob?'Building both apps and opening the simulators… the first time takes a few minutes':'Starting the app…');
+  try{const j=await api('/api/runs/'+SEL+'/try',{});if(j.url)window.open(j.url,'_blank');tick()}catch(e){toast(e.message)}}
+async function sendCR(){try{const j=await api('/api/runs/'+SEL+'/cr',{text:$('#crtext').value});$('#crtext').value='';toast('Change request sent as '+j.file)}catch(e){toast(e.message)}}
+
+/* ---------- markdown (report) ---------- */
+function md(s){if(!s)return'';const out=[];let tbl=null,list=false,code=null;
+ const inline=t=>esc(t).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/(^|\W)_([^_]+)_(\W|$)/g,'$1<i>$2</i>$3');
+ const flush=()=>{if(tbl){out.push('<table>'+tbl.map((r,i)=>'<tr>'+r.map(c=>i?`<td>${inline(c)}</td>`:`<th>${inline(c)}</th>`).join('')+'</tr>').join('')+'</table>');tbl=null}if(list){out.push('</ul>');list=false}};
+ for(const line of s.split('\n')){if(code!==null){if(line.startsWith('```')){out.push('<pre>'+esc(code)+'</pre>');code=null}else code+=line+'\n';continue}
+  if(line.startsWith('```')){flush();code='';continue}
+  if(/^\|/.test(line)){if(/^\|[-| ]+\|$/.test(line))continue;(tbl=tbl||[]).push(line.slice(1,-1).split('|').map(c=>c.trim()));continue}
+  if(/^- /.test(line)){if(tbl)flush();if(!list){out.push('<ul>');list=true}out.push('<li>'+inline(line.slice(2))+'</li>');continue}
+  flush();const h=line.match(/^(#{1,3}) (.*)/);if(h){out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`);continue}
+  if(line.startsWith('> ')){out.push('<blockquote>'+inline(line.slice(2))+'</blockquote>');continue}
+  if(/^<\/details/.test(line)){out.push('</details>');continue}
+  if(/^<details>/.test(line)){const sm=line.match(/<summary>(.*)<\/summary>/);out.push('<details>'+(sm?'<summary>'+esc(sm[1])+'</summary>':''));continue}
+  if(line.trim())out.push('<p>'+inline(line)+'</p>')}
+ flush();return out.join('\n')}
+
+/* ---------- start ---------- */
+(async()=>{await loadMeta();await loadRuns();const h=location.hash;
+  if(h.startsWith('#run/'))openRun(decodeURIComponent(h.slice(5)));
+  else{await showNew();const m=h.match(/^#step\/(\d)/);if(m){useExample('Weather app');STEP=+m[1];renderWizard()}if(h==='#providers')openProviders();if(h==='#pick')pickModel('coder')}LISTTIMER=setInterval(()=>{if(!SEL)loadRuns()},5000)})();
+</script>
+</body>
+</html>

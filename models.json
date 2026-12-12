@@ -1,0 +1,134 @@
+{
+  "_doc": "Model catalog for the dashboard. Edit freely. Model names change over time: press 'Test' for a provider in the dashboard to load the live list and confirm. quality: 1 (weak) to 5 (best), our rough guide for code generation. Prices: USD per 1M tokens, null = unknown (cost shows as 'price not set'); fill them in from the provider's pricing page.",
+  "providers": {
+    "ollama": {
+      "label": "Ollama on this Mac",
+      "tier": "free",
+      "base_url": "http://localhost:11434/v1",
+      "needs_key": false,
+      "signup": "https://ollama.com"
+    },
+    "event": {
+      "label": "Organisers' endpoint (buildathon)",
+      "tier": "free",
+      "base_url": "",
+      "needs_key": true,
+      "signup": ""
+    },
+    "groq": {
+      "label": "Groq (free tier)",
+      "tier": "free",
+      "base_url": "https://api.groq.com/openai/v1",
+      "needs_key": true,
+      "signup": "https://console.groq.com/keys"
+    },
+    "openrouter": {
+      "label": "OpenRouter (free models)",
+      "tier": "free",
+      "base_url": "https://openrouter.ai/api/v1",
+      "needs_key": true,
+      "signup": "https://openrouter.ai/keys"
+    }
+  },
+  "models": [
+    {
+      "id": "event::qwen3-coder-next",
+      "label": "Qwen3 Coder Next (event)",
+      "quality": 4,
+      "note": "the organisers' shared coding model: free 10am-7pm, 131k context, about 12-15 tokens a second, so keep one agent at a time"
+    },
+    {
+      "id": "groq::openai/gpt-oss-120b",
+      "label": "GPT-OSS 120B",
+      "quality": 4,
+      "note": "strong open model, very fast; Groq's free tier allows far more requests than OpenRouter's"
+    },
+    {
+      "id": "groq::qwen/qwen3.8-27b",
+      "label": "Qwen3.8 27B",
+      "quality": 3,
+      "note": "good mid-size; may emit <think> (stripped)"
+    },
+    {
+      "id": "groq::openai/gpt-oss-20b",
+      "label": "GPT-OSS 20B",
+      "quality": 2,
+      "note": "small and very fast"
+    },
+    {
+      "id": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+      "label": "Nemotron 3 Ultra 550B (OpenRouter)",
+      "quality": 4,
+      "note": "largest free OpenRouter model; free key allows 50 requests a day"
+    },
+    {
+      "id": "openrouter::nvidia/nemotron-3.5-super-vl:free",
+      "label": "Nemotron 3.5 Super (OpenRouter)",
+      "quality": 3,
+      "note": "free tier is rate-limited"
+    },
+    {
+      "id": "ollama::qwen2.5-coder:7b",
+      "label": "Qwen2.5 Coder 7B (local)",
+      "quality": 2,
+      "note": "runs offline; weak on multi-file work"
+    },
+    {
+      "id": "ollama::qwen2.5-coder:3b",
+      "label": "Qwen2.5 Coder 3B (local)",
+      "quality": 1,
+      "note": "smoke tests only"
+    }
+  ],
+  "presets": {
+    "local": {
+      "label": "Free \u00b7 this Mac",
+      "agents": {
+        "analyst": "ollama::qwen2.5-coder:7b",
+        "planner": "ollama::qwen2.5-coder:7b",
+        "coder": "ollama::qwen2.5-coder:7b",
+        "fixer": "ollama::qwen2.5-coder:7b",
+        "tester": "ollama::qwen2.5-coder:7b",
+        "uat": "ollama::qwen2.5-coder:7b"
+      }
+    },
+    "best_free": {
+      "label": "Best free (OpenRouter)",
+      "agents": {
+        "analyst": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+        "planner": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+        "coder": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+        "fixer": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+        "tester": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+        "uat": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free"
+      },
+      "fallback": {
+        "analyst": "openrouter::nvidia/nemotron-3.5-super-vl:free",
+        "planner": "openrouter::nvidia/nemotron-3.5-super-vl:free",
+        "coder": "openrouter::nvidia/nemotron-3.5-super-vl:free",
+        "fixer": "openrouter::nvidia/nemotron-3.5-super-vl:free",
+        "tester": "openrouter::nvidia/nemotron-3.5-super-vl:free",
+        "uat": "openrouter::nvidia/nemotron-3.5-super-vl:free"
+      }
+    },
+    "mixed": {
+      "label": "Fast free (Groq + OpenRouter)",
+      "agents": {
+        "analyst": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+        "planner": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+        "coder": "groq::openai/gpt-oss-120b",
+        "fixer": "groq::openai/gpt-oss-120b",
+        "tester": "groq::openai/gpt-oss-120b",
+        "uat": "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free"
+      },
+      "fallback": {
+        "analyst": "groq::openai/gpt-oss-120b",
+        "planner": "groq::openai/gpt-oss-120b",
+        "coder": "groq::qwen/qwen3.8-27b",
+        "fixer": "groq::qwen/qwen3.8-27b",
+        "tester": "groq::qwen/qwen3.8-27b",
+        "uat": "groq::openai/gpt-oss-120b"
+      }
+    }
+  }
+}

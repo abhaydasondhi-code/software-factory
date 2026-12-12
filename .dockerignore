@@ -1,0 +1,6 @@
+.git
+**/__pycache__
+**/*.pyc
+.factory
+factory-run
+.DS_Store

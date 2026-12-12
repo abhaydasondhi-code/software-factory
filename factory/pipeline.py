@@ -1,0 +1,1042 @@
+"""The factory pipeline.
+
+    setup -> analyze -> plan (+coverage check)
+          -> for each task: build -> gates (edits, standards, build/lint/test) -> fix x3 | rollback -> commit
+          -> acceptance tests (independent tester) -> one fix task if they fail
+          -> review (+ one round of fixes for high-severity issues)
+          -> watch for change requests until `watch_until` (each one: re-plan -> build -> acceptance -> review)
+          -> report (FACTORY_REPORT.md + factory-run/ committed)
+
+With a git remote, the factory works on the remote's default branch (main) and pushes after every task, so main
+always holds the latest work. Open GitHub issues are picked up as change requests. Status goes to the event's
+screen through floor.py (stages, a heartbeat every minute, done at the end).
+
+All state lives in <repo>/.factory/state.json and is saved after every step, so `--resume` continues a crashed run.
+The model is never trusted on its own word: gates, coverage and the report's verdicts are computed by code.
+"""
+import base64
+import datetime as dt
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+from . import edits, repo as R, standards
+from .floor import Floor, test_counts
+from .llm import LLM, LLMError, extract_json
+from .report import write_report
+
+FACTORY_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+AUTH_HINT = re.compile(r"\b(login|log in|sign[- ]?in|logout|auth|sso|session|user profile|current user|token)\b", re.I)
+UI_HINT = re.compile(r"\b(ui|page|screen|form|button|component|modal|table|dashboard|frontend|react|view)\b", re.I)
+UI_FILE = re.compile(r"\.(jsx|tsx|vue|svelte)$")
+TEST_FILE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+\.test\.(t|j)sx?|[^/]+_test\.go|[^/]+Test\.java|[^/]+Test\.kt|[^/]+Tests?\.swift)$")
+ARTIFACT_DIRS = (".factory", "factory-run")
+STAGE_NOW = {"setup": "Setting up: install, database, baseline checks", "analyze": "Analyst is reading the problem statement",
+             "plan": "Planner is breaking the work into tasks", "build": "Building",
+             "acceptance": "Tester is writing independent acceptance tests", "review": "Reviewer is checking every criterion",
+             "watch": "Finished; watching GitHub issues for new stories"}
+GITHUB = re.compile(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$")
+SMALL_FILE_HINT = "For a file under 80 lines, use an empty SEARCH and give the complete new file."
+
+
+def now():
+    return dt.datetime.now().strftime("%H:%M:%S")
+
+
+def prompt(name):
+    with open(os.path.join(FACTORY_DIR, "prompts", name + ".md")) as f:
+        return f.read()
+
+
+def std_doc(name, vals=None):
+    with open(os.path.join(FACTORY_DIR, "standards", name + ".md")) as f:
+        return standards.fill(f.read(), vals or standards.org_values())
+
+
+def parse_clock(value, start):
+    """'16:20' -> today at 16:20; '55m' / '30s' -> relative to start; empty -> None."""
+    if not value:
+        return None
+    if value.endswith("m"):
+        return start + dt.timedelta(minutes=int(value[:-1]))
+    if value.endswith("s"):
+        return start + dt.timedelta(seconds=int(value[:-1]))
+    h, m = value.split(":")
+    return dt.datetime.combine(start.date(), dt.time(int(h), int(m)))
+
+
+def ac_key(criterion):
+    """'AC3: does X' -> 'AC3'."""
+    return criterion.split(":")[0].strip()
+
+
+class Factory:
+    def __init__(self, cfg, repo, requirement_path, resume=False, retry=False, retry_only=None):
+        self.cfg = cfg
+        self.repo = os.path.abspath(repo)
+        self.fdir = os.path.join(self.repo, ".factory")
+        os.makedirs(self.fdir, exist_ok=True)
+        self.state_path = os.path.join(self.fdir, "state.json")
+        self.start = dt.datetime.now()
+        if resume and os.path.exists(self.state_path):
+            with open(self.state_path) as f:
+                self.state = json.load(f)
+        else:
+            with open(requirement_path) as f:
+                req = f.read()
+            self.state = {"phase": "init", "requirement": req, "requirement_path": requirement_path,
+                          "started": self.start.isoformat(timespec="seconds"), "tasks": [],
+                          "change_requests": [], "seen_cr_hashes": []}
+        self.llm = LLM(cfg["llm"], self.log)
+        if resume:   # keep counting from the earlier session instead of overwriting its usage
+            self.llm.usage.update(self.state.get("llm_usage") or {})
+            self.llm.usage_by_role.update(self.state.get("llm_usage_by_role") or {})
+        self._rules = None
+        self.watch_until = parse_clock(cfg.get("watch_until"), self.start)
+        self.hard_stop = parse_clock(cfg.get("hard_stop"), self.start)
+        if resume:
+            self.llm.usage_by_model.update(self.state.get("llm_usage_by_model") or {})
+        self.git_token = (os.environ.get("FACTORY_GIT_TOKEN") or cfg.get("git_token") or "").strip()
+        self.status = "working"
+        self.issues_checked = 0.0
+        self.floor = Floor(cfg, self.floor_snapshot, self.log)
+        if resume:
+            self.log("resume", phase=self.state.get("phase"))
+            if not retry:
+                self.add_human("restart", "a person restarted the run")
+        if retry and self.state.get("tasks") is not None:
+            self.prepare_retry(retry_only)
+
+    def prepare_retry(self, only=None):
+        """Give failed and skipped tasks a fresh set of attempts; redo the acceptance tests if they did not pass.
+        With `only` (a list of task ids), just those tasks are retried; other failed or skipped tasks stay as they are.
+        Done tasks keep their commits. Called on a resumed state, before run()."""
+        st = self.state
+        acc = st.get("acceptance") or {}
+        acc_ok = str(acc.get("result", "")).startswith(("all acceptance tests pass", "acceptance tests failed at first; the code"))
+        retried, dropped = [], []
+        for t in list(st["tasks"]):
+            if t["status"] not in ("failed", "skipped") or (only and t["id"] not in only):
+                continue
+            if re.match(r"^AT\d+-FIX$", t["id"]):     # its test file was removed; acceptance() writes a fresh one
+                st["tasks"].remove(t)
+                dropped.append(t["id"])
+                continue
+            t.update(status="pending", attempts=0, last_error="", finished=None)
+            t.setdefault("notes", []).append("retried %s" % now())
+            retried.append(t["id"])
+        if acc and not acc_ok:
+            st["acceptance"] = None          # acceptance() re-runs when there is no record for this round
+        st.pop("review_fix_round", None)      # allow one more round of review fixes
+        st["fatal"] = None
+        st.pop("finished", None)
+        st["retries"] = st.get("retries", 0) + 1
+        if st.get("phase") in ("done", "watching"):
+            st["phase"] = "build"
+        self.log("retry", tasks=",".join(retried) or "-", redo_acceptance=bool(acc and not acc_ok), dropped=",".join(dropped) or "-")
+        self.add_human("retry", "a person asked to retry " + (", ".join(retried) or "the run"))
+        self.save()
+
+    # ------------------------------------------------------------------ bookkeeping
+    def log(self, event, **kw):
+        rec = {"t": dt.datetime.now().isoformat(timespec="seconds"), "event": event, **kw}
+        with open(os.path.join(self.fdir, "log.jsonl"), "a") as f:
+            f.write(json.dumps(rec) + "\n")
+        short = " ".join("%s=%s" % (k, str(v)[:80]) for k, v in kw.items())
+        print("[%s] %-16s %s" % (now(), event, short), flush=True)
+
+    def save(self):
+        self.state["llm_usage"] = self.llm.usage
+        self.state["llm_usage_by_role"] = self.llm.usage_by_role
+        self.state["llm_usage_by_model"] = self.llm.usage_by_model
+        self.state["agents"] = self.llm.describe()
+        tmp = self.state_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.state, f, indent=2)
+        os.replace(tmp, self.state_path)
+        write_report(self)
+
+    def artifact(self, name, content):
+        with open(os.path.join(self.fdir, name), "w") as f:
+            f.write(content if isinstance(content, str) else json.dumps(content, indent=2))
+
+    # ------------------------------------------------------------------ people, stages, the event's screen
+    def add_human(self, kind, detail):
+        """Every time a person typed, approved, fixed, restarted or stopped something. Reported honestly."""
+        with open(os.path.join(self.fdir, "human.jsonl"), "a") as f:
+            f.write(json.dumps({"t": now(), "kind": kind, "detail": detail}) + "\n")
+        self.log("human_intervention", kind=kind, detail=detail)
+
+    def human_events(self):
+        try:
+            with open(os.path.join(self.fdir, "human.jsonl")) as f:
+                return [json.loads(line) for line in f if line.strip()]
+        except (OSError, ValueError):
+            return []
+
+    def set_stage(self, stage):
+        self.state["stage"] = stage
+        self.floor.beat()
+
+    def set_status(self, status):
+        self.status = status
+        self.floor.beat()
+
+    def note_tests(self, checks):
+        c = (checks or {}).get("test")
+        counts = test_counts(c.get("output")) if c else None
+        if counts:
+            self.state["test_counts"] = {"passed": counts[0], "failed": counts[1]}
+
+    def remote_url(self):
+        code, url = R.git(self.repo, "remote", "get-url", "origin")
+        return url.strip() if code == 0 else ""
+
+    def links(self):
+        m = GITHUB.search(self.remote_url())
+        return {"repo": "https://github.com/%s/%s" % m.groups()} if m else None
+
+    def floor_snapshot(self):
+        st = self.state
+        tasks = list(st.get("tasks") or [])
+        stage = st.get("stage") or "setup"
+        cur = next((t for t in tasks if t.get("status") == "in_progress"), None)
+        if self.status == "done":
+            text = "Finished: %s" % self.done_message()
+        elif cur:
+            text = "%s %s: %s" % ("Fixing" if cur.get("attempts") else "Coding", cur["id"], cur.get("title", ""))
+        else:
+            text = STAGE_NOW.get(stage, stage)
+        live = [t for t in tasks if t.get("status") != "dropped"]
+        by_model = []
+        for model, u in dict(self.llm.usage_by_model).items():
+            e = {"model": model, "input_tokens": u["input_tokens"], "output_tokens": u["output_tokens"]}
+            if u.get("cost_usd"):
+                e["cost_usd"] = round(u["cost_usd"], 4)
+            by_model.append(e)
+        return {"stage": stage, "status": self.status, "now": text,
+                "progress": {"done": sum(t["status"] in ("done", "no_change") for t in live), "total": len(live)} if live else None,
+                "tests": st.get("test_counts"), "agents_active": self.llm.active if self.status == "working" else 0,
+                "human_interventions": len(self.human_events()), "links": self.links(),
+                "usage": {"llm_calls": self.llm.usage["calls"], "by_model": by_model}}
+
+    def done_message(self):
+        tasks = [t for t in self.state.get("tasks") or [] if t["status"] != "dropped"]
+        ok = sum(t["status"] in ("done", "no_change") for t in tasks)
+        tc = self.state.get("test_counts") or {}
+        msg = "%d/%d tasks done" % (ok, len(tasks))
+        if tc:
+            msg += ", %d/%d tests passing" % (tc.get("passed", 0), tc.get("passed", 0) + tc.get("failed", 0))
+        crs = self.state.get("change_requests") or []
+        if crs:
+            msg += ", %d new stor%s handled" % (len(crs), "y" if len(crs) == 1 else "ies")
+        return msg
+
+    # ------------------------------------------------------------------ git remote: push, and GitHub issues
+    def git_env(self):
+        return dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
+
+    def git_remote(self, *args, timeout=180):
+        """git against the remote, with the access token in a one-off header (never saved in .git/config)."""
+        cmd = ["git"]
+        if self.git_token and self.remote_url().startswith("https://"):
+            basic = base64.b64encode(("x-access-token:" + self.git_token).encode()).decode()
+            cmd += ["-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Basic " + basic]
+        try:
+            p = subprocess.run(cmd + list(args), cwd=self.repo, capture_output=True, text=True, timeout=timeout,
+                               env=self.git_env(), stdin=subprocess.DEVNULL)
+            out = ((p.stdout or "") + (p.stderr or "")).strip()
+            return p.returncode, out.replace(self.git_token, "***") if self.git_token else out
+        except subprocess.TimeoutExpired:
+            return 124, "git timeout"
+
+    def push(self, why):
+        """Push HEAD to the work branch on the remote. Never raises: a failed push is logged and tried again next time."""
+        branch = self.state.get("push_branch")
+        if not branch:
+            return False
+        code, out = self.git_remote("push", "-q", "origin", "HEAD:refs/heads/" + branch)
+        if code and re.search(r"rejected|fetch first|non-fast-forward", out):
+            # someone else (the organisers) pushed meanwhile: put our commits on top of theirs, then push again
+            rc, rout = self.git_remote("pull", "-q", "--rebase", "origin", branch)
+            if rc:
+                R.git(self.repo, "rebase", "--abort")
+                self.log("push_failed", why=why, error=rout[-200:])
+                return False
+            code, out = self.git_remote("push", "-q", "origin", "HEAD:refs/heads/" + branch)
+        _, sha = R.git(self.repo, "rev-parse", "--short", "HEAD")
+        if code:
+            self.log("push_failed", why=why, error=out[-200:])
+            return False
+        self.state["pushed"] = {"commit": sha, "at": now()}
+        self.log("pushed", why=why, branch=branch, commit=sha)
+        return True
+
+    def github(self, method, path, body=None):
+        """GitHub REST call for this repo; None on any error (logged)."""
+        m = GITHUB.search(self.remote_url())
+        if not m or not self.git_token:
+            return None
+        url = "https://api.github.com/repos/%s/%s%s" % (m.group(1), m.group(2), path)
+        headers = {"Authorization": "Bearer " + self.git_token, "Accept": "application/vnd.github+json",
+                   "User-Agent": "software-factory/1.0", "X-GitHub-Api-Version": "2022-11-28"}
+        data = json.dumps(body).encode() if body is not None else None
+        if data:
+            headers["Content-Type"] = "application/json"
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return json.loads(r.read().decode() or "null")
+        except Exception as e:
+            detail = ""
+            if isinstance(e, urllib.error.HTTPError):
+                try:
+                    detail = e.read().decode(errors="replace")[:150]
+                except Exception:
+                    pass
+            self.log("github_error", method=method, path=path.split("?")[0], error=(repr(e) + " " + detail)[:200])
+            return None
+
+    def issue_sources(self):
+        """Open GitHub issues (not pull requests) that are not handled yet, oldest first. At most once a minute."""
+        if not self.cfg.get("github_issues", True) or time.time() - self.issues_checked < self.cfg.get("issue_poll_s", 60):
+            return []
+        self.issues_checked = time.time()
+        got = self.github("GET", "/issues?state=open&per_page=50&sort=created&direction=asc")
+        if not isinstance(got, list):
+            return []
+        seen = set(self.state.setdefault("seen_issues", []))
+        since = self.state.get("started", "") if self.cfg.get("issues_from") == "new" else ""
+        out = []
+        for i in got:
+            if i.get("pull_request") or i.get("number") in seen or (since and i.get("created_at", "") < since):
+                continue
+            text = "GitHub issue #%d: %s\n\n%s" % (i["number"], i.get("title", ""), (i.get("body") or "").strip())
+            out.append(("issue#%d" % i["number"], text))
+        return out
+
+    def close_issues(self):
+        """Tell each issue what happened. Close it when all its tasks are done and pushed."""
+        for cr in self.state.get("change_requests") or []:
+            n = cr.get("issue")
+            if not n or cr.get("issue_closed"):
+                continue
+            tasks = [t for t in self.state["tasks"] if t["id"] in cr.get("added", [])]
+            if not tasks or any(t["status"] not in ("done", "no_change") for t in tasks):
+                if not cr.get("issue_reported"):
+                    left = ", ".join("%s (%s)" % (t["id"], t["status"]) for t in tasks if t["status"] not in ("done", "no_change"))
+                    if self.github("POST", "/issues/%d/comments" % n, {"body": "The factory could not finish this yet: %s." % (left or "no tasks")}):
+                        cr["issue_reported"] = True
+                continue
+            commits = ", ".join(t["commit"] for t in tasks if t.get("commit"))
+            self.github("POST", "/issues/%d/comments" % n,
+                        {"body": "Done by the factory%s and pushed to `%s`." % (" in " + commits if commits else "", self.state.get("push_branch", "main"))})
+            if self.github("PATCH", "/issues/%d" % n, {"state": "closed", "state_reason": "completed"}) is not None:
+                cr["issue_closed"] = True
+                self.log("issue_closed", issue=n)
+
+    def save_reply(self, task_id, attempt, reply):
+        d = os.path.join(self.fdir, "replies")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "%s-attempt%d.txt" % (task_id, attempt)), "w") as f:
+            f.write("finish_reason=%s\n\n%s" % (self.llm.last_finish, reply))
+
+    def time_left(self):
+        if not self.hard_stop:
+            return 10 ** 9
+        return (self.hard_stop - dt.datetime.now()).total_seconds()
+
+    def check_timeout(self):
+        return self.cfg.get("check_timeout_s", 600)
+
+    def changed_files(self):
+        """Files changed on this run's branch, excluding the factory's own artifacts."""
+        _, names = R.git(self.repo, "diff", "--name-only", self.state["base_commit"], "HEAD")
+        return [n for n in names.split("\n") if n and not n.startswith(ARTIFACT_DIRS)]
+
+    # ------------------------------------------------------------------ model calls that survive outages
+    def chat(self, role, system, user, min_left=90):
+        """LLM call that waits out endpoint outages (the client already retries and falls back per call).
+        Gives up only when the time budget is nearly spent."""
+        while True:
+            try:
+                return self.llm.chat(role, system, user)
+            except LLMError as e:
+                wait = self.cfg.get("outage_wait_s", 60)
+                if self.time_left() < min_left + wait or self.llm.blocked_models:
+                    raise
+                self.log("llm_outage", role=role, wait=wait, error=str(e)[:120])
+                self.set_status("blocked")
+                time.sleep(wait)
+                self.set_status("working")
+
+    def ask_json(self, role, system, user, required_key):
+        """LLM call that must return a JSON object containing required_key; one repair round."""
+        text = self.chat(role, system, user)
+        for attempt in range(2):
+            try:
+                data = extract_json(text)
+                if isinstance(data, dict) and required_key in data:
+                    return data
+                raise ValueError("missing key %s" % required_key)
+            except ValueError as e:
+                if attempt == 1:
+                    raise
+                self.log("json_repair", role=role, error=str(e))
+                text = self.chat(role, system, user + "\n\nYour previous reply was not valid JSON (%s). "
+                                 "Reply again with ONLY the JSON object." % e)
+
+    # ------------------------------------------------------------------ setup
+    def setup(self):
+        code, _ = R.git(self.repo, "rev-parse", "--is-inside-work-tree")
+        if code != 0:
+            R.git(self.repo, "init", "-q")
+            R.git(self.repo, "add", "-A")
+            R.git(self.repo, "commit", "-qm", "baseline (factory init)")
+        exclude = os.path.join(self.repo, ".git", "info", "exclude")
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        current = open(exclude).read() if os.path.exists(exclude) else ""
+        if ".factory/" not in current:
+            with open(exclude, "a") as f:
+                f.write("\n.factory/\n")
+        with open(exclude) as f:
+            current = f.read()
+        junk = [j for j in ("__pycache__/", "*.pyc", ".DS_Store", "node_modules/", ".next/") if j not in current]
+        if junk:
+            with open(exclude, "a") as f:
+                f.write("\n".join(junk) + "\n")
+        if R.git(self.repo, "config", "--local", "user.email")[0] != 0:   # commits say clearly that the factory made them
+            R.git(self.repo, "config", "--local", "user.name", self.cfg.get("git_name", "Software Factory"))
+            R.git(self.repo, "config", "--local", "user.email", self.cfg.get("git_email", "factory@buildathon.local"))
+        if self.remote_url() and self.cfg.get("push", True):
+            # Work straight on the remote's default branch and push after every task: main at the freeze is the submission.
+            _, head = R.git(self.repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+            branch = self.cfg.get("push_branch") or (head.split("/", 1)[1] if head.startswith("origin/") else "") or "main"
+            if R.git(self.repo, "rev-parse", "--abbrev-ref", "HEAD")[1] != branch:
+                R.git(self.repo, "checkout", "-q", branch)
+            self.state["branch"] = self.state["push_branch"] = branch
+        elif self.cfg.get("branch", True):
+            name = "factory/run-" + self.start.strftime("%H%M")
+            R.git(self.repo, "checkout", "-q", "-b", name)
+            self.state["branch"] = name
+        _, self.state["base_commit"] = R.git(self.repo, "rev-parse", "HEAD")
+        stack, detected = R.detect_stack(self.repo)
+        cmds = {k: self.cfg.get("commands", {}).get(k) or detected.get(k, "")
+                for k in ("install", "build", "lint", "typecheck", "test", "db_up", "db")}
+        self.state["stack"], self.state["commands"] = stack, cmds
+        self.log("setup", stack=",".join(stack), commands=json.dumps(cmds))
+        if cmds.get("db_up"):     # API tests need the database: start it before the baseline, or they would never gate
+            code, out = R.sh(cmds["db_up"], self.repo, timeout=300)
+            self.log("db_up", ok=code == 0, output=R.tail(out, 300) if code else "")
+        if cmds.get("install"):
+            code, out = R.sh(cmds["install"], self.repo, timeout=self.cfg.get("install_timeout_s", 900))
+            self.log("install", ok=code == 0, output=R.tail(out, 300) if code else "")
+        if cmds.get("db"):
+            code, out = R.sh(cmds["db"], self.repo, timeout=300)
+            self.log("db_reset", ok=code == 0, output=R.tail(out, 300) if code else "")
+        base = R.run_checks(self.repo, cmds, self.check_timeout())
+        for k in [k for k, v in base.items() if not v["ok"]]:   # once more: a slow database or a flaky test is not a red baseline
+            base[k] = R.run_checks(self.repo, {k: cmds[k]}, self.check_timeout())[k]
+        self.note_tests(base)
+        self.state["baseline_checks"] = {k: {"ok": v["ok"], "cmd": v["cmd"], "output": "" if v["ok"] else v["output"][-1500:]}
+                                         for k, v in base.items()}
+        # A check that already fails at baseline can't gate tasks; it's reported instead.
+        self.state["gating"] = [k for k, v in base.items() if v["ok"]]
+        self.log("baseline", **{k: v["ok"] for k, v in base.items()})
+        self.state["phase"] = "analyze"
+        self.save()
+
+    # ------------------------------------------------------------------ standards in prompts
+    def org(self):
+        return standards.org_values(self.cfg, self.repo)
+
+    @property
+    def rules(self):
+        vals = self.org()
+        if self._rules is None or self._rules[0] != vals:
+            self._rules = (vals, standards.load_rules(FACTORY_DIR, vals))
+        return self._rules[1]
+
+    def is_next(self):
+        try:
+            with open(os.path.join(self.repo, "package.json")) as f:
+                return '"next"' in f.read()
+        except OSError:
+            return False
+
+    def standards_for(self, text, files=()):
+        applies = self.state.get("analysis", {}).get("standards_apply", [])
+        docs = [std_doc("code-standards", self.org())]
+        if self.is_next():
+            docs.append(std_doc("stack-nextjs", self.org()))
+        if AUTH_HINT.search(text) or "auth-potato" in applies:
+            docs.append(std_doc("auth-potato", self.org()))
+        js_project = os.path.exists(os.path.join(self.repo, "package.json"))
+        if js_project and UI_HINT.search(text) and (any(UI_FILE.search(f) for f in files) or "ui-sunset" in applies):
+            docs.append(std_doc("ui-sunset", self.org()))
+            docs.append(self.sunset_component_docs(text, files))
+        docs = [d for d in docs if d]
+        out = "\n\n".join(docs)
+        limit = self.cfg.get("max_standards_chars", 16000)
+        if len(out) <= limit:
+            return out
+        # compact mode: keep each standard's title + its MUST rules section; component docs stay as they are
+        compact = []
+        for d in docs:
+            if d.startswith("# Standard"):
+                compact.append("\n## ".join(d.split("\n## ")[:2]) + "\n(Trimmed for context size; the rules above are mandatory.)")
+            else:
+                compact.append(d)
+        return "\n\n".join(compact)[:limit]
+
+    def sunset_component_docs(self, text, files, budget=12000):
+        """The exact API docs that ship in the installed Sunset package, for the components this task names or uses."""
+        base = os.path.join(self.repo, "node_modules", *self.org()["SUNSET_PKG"].split("/"), "agents", "components")
+        if not os.path.isdir(base):
+            return ""
+        avail = {"".join(w.capitalize() for w in fn[:-3].split("-")): os.path.join(base, fn)
+                 for fn in sorted(os.listdir(base)) if fn.endswith(".md")}
+        haystack = text + "\n" + R.read_files(self.repo, [f for f in files if UI_FILE.search(f)], 20000)
+        wanted = ["SunsetProvider"] if "SunsetProvider" in avail and "provider" in haystack.lower() else []
+        wanted += [n for n in avail if n not in wanted and re.search(r"\b%s\b" % re.escape(n), haystack)]
+        out = ["SUNSET COMPONENTS AVAILABLE: " + ", ".join(sorted(avail))]
+        used = len(out[0])
+        for n in wanted[:6]:
+            with open(avail[n], errors="replace") as f:
+                body = f.read()
+            if used + len(body) > budget:
+                body = body[: max(0, budget - used)] + "\n...[trimmed]"
+            if len(body) < 200:
+                break
+            out.append("--- Sunset API: %s ---\n%s" % (n, body))
+            used += len(body)
+        return "\n\n".join(out)
+
+    # ------------------------------------------------------------------ analyze and plan
+    def analyze(self):
+        self.set_stage("analyze")
+        user = "REQUIREMENT:\n%s\n\nREPOSITORY MAP:\n%s" % (self.state["requirement"], R.repo_map(self.repo))
+        a = self.ask_json("analyze", prompt("analyze"), user, "acceptance_criteria")
+        self.state["analysis"] = a
+        self.artifact("01-analysis.json", a)
+        self.log("analyzed", criteria=len(a["acceptance_criteria"]))
+        self.state["phase"] = "plan"
+        self.save()
+
+    def plan(self):
+        self.set_stage("plan")
+        a = self.state["analysis"]
+        user = ("REQUIREMENT:\n%s\n\nACCEPTANCE CRITERIA:\n%s\n\nASSUMPTIONS:\n%s\n\nPROJECT STANDARDS:\n%s\n\nREPOSITORY MAP:\n%s"
+                % (self.state["requirement"], "\n".join(a["acceptance_criteria"]), "\n".join(a.get("assumptions", [])),
+                   self.standards_for(self.state["requirement"]), R.repo_map(self.repo)))
+        p = self.ask_json("plan", prompt("plan"), user, "tasks")
+        tasks = [self.new_task(t, i) for i, t in enumerate(p["tasks"][: self.cfg.get("max_tasks", 10)], 1)]
+        tasks += self.coverage_tasks(a["acceptance_criteria"], tasks, "COV")
+        self.state["tasks"] = tasks
+        self.artifact("02-plan.json", tasks)
+        self.log("planned", tasks=len(tasks))
+        self.state["phase"] = "build"
+        self.save()
+
+    def new_task(self, t, i, prefix="T"):
+        return {"id": str(t.get("id") or "%s%d" % (prefix, i)), "title": t.get("title", "task %d" % i),
+                "description": t.get("description", ""), "files_to_read": list(t.get("files_to_read") or []),
+                "files_to_change": list(t.get("files_to_change") or []), "acceptance": list(t.get("acceptance") or []),
+                "tests": t.get("tests", ""), "status": "pending", "attempts": 0, "commit": None, "notes": []}
+
+    def coverage_tasks(self, criteria, new_tasks, prefix):
+        """Code check, not model judgement: every acceptance criterion gets at least one task."""
+        covered = {a.strip().upper() for t in self.state["tasks"] + new_tasks for a in t["acceptance"]}
+        files = sorted({f for t in new_tasks for f in t["files_to_change"]})[:3]
+        added = []
+        for k, ac in enumerate(criteria, 1):
+            key = ac_key(ac)
+            if key.upper() in covered:
+                continue
+            added.append(self.new_task({"id": "%s%d" % (prefix, k), "title": "Implement %s" % key,
+                                        "description": "No task covered this acceptance criterion; implement it with tests: " + ac,
+                                        "files_to_read": files, "files_to_change": files, "acceptance": [key]}, k, prefix))
+            covered.add(key.upper())
+        if added:
+            self.log("coverage_tasks", added=",".join(t["id"] for t in added))
+        return added
+
+    # ------------------------------------------------------------------ build loop
+    def build_all(self):
+        while True:
+            self.check_change_requests()
+            pending = [t for t in self.state["tasks"] if t["status"] == "pending"]
+            if not pending:
+                return
+            if self.time_left() < self.cfg.get("min_seconds_per_task", 240):
+                self.log("time_up", skipped=len(pending))
+                for t in pending:
+                    t["status"] = "skipped"
+                    t["notes"].append("not started: time budget exhausted")
+                return
+            self.run_task(pending[0])
+            self.save()
+
+    def run_task(self, t):
+        t["status"], t["started"] = "in_progress", now()
+        self.log("task_start", id=t["id"], title=t["title"])
+        self.save()
+        touched = set()
+        read_set = list(dict.fromkeys(t["files_to_read"] + t["files_to_change"]))
+        task_text = ("TASK %s: %s\n%s\n\nFiles to change: %s\nAcceptance: %s\nTests: %s"
+                     % (t["id"], t["title"], t["description"], ", ".join(t["files_to_change"]),
+                        ", ".join(t["acceptance"]), t["tests"]))
+        stds = self.standards_for(task_text, t["files_to_change"])
+        system, feedback, need_rounds = prompt("build"), None, 0
+        max_attempts = 1 + self.cfg.get("max_fix_attempts", 3)
+
+        while t["attempts"] < max_attempts:
+            # When fixing, the files this task changed come first, so they are never the ones cut off.
+            order = list(dict.fromkeys([f for f in read_set if f in touched] + read_set))
+            cut = []
+            ctx = R.read_files(self.repo, order, self.cfg.get("max_context_chars", 24000), cut)
+            user = "%s\n\nPROJECT STANDARDS:\n%s\n\nCURRENT FILES:\n%s" % (task_text, stds, ctx)
+            if feedback:
+                user += "\n\nPROBLEMS TO FIX:\n" + feedback
+            try:
+                reply = self.chat("fix" if feedback else "build", system, user)
+            except LLMError as e:
+                t["notes"].append("model unavailable: %s" % str(e)[:150])
+                break
+            self.save_reply(t["id"], t["attempts"] + 1, reply)
+            blocks, need = edits.parse(reply)
+
+            if need and not blocks:
+                missing = [p for p in need if not os.path.isfile(os.path.join(self.repo, p))]
+                if missing:                            # it asked for files that don't exist: point it at real ones
+                    if any(m not in read_set for m in missing) and need_rounds < 2:
+                        need_rounds += 1               # first time: free, show them as NEW FILE in CURRENT FILES
+                    else:
+                        t["attempts"] += 1
+                    files = R.list_files(self.repo, limit=3000)
+                    near = [f for f in files if any(os.path.basename(f) == os.path.basename(m) for m in missing)]
+                    example = "FILE: %s\n<<<<<<< SEARCH\n=======\n<complete file content>\n>>>>>>> REPLACE" % missing[0]
+                    feedback = ("%s does not exist yet, so there is nothing to show you. %s Reply with edit blocks now, "
+                                "for example:\n%s" % (", ".join(missing), ("If you meant an existing file, it is: %s (in CURRENT FILES)."
+                                                                         % ", ".join(near)) if near else
+                                                        "It is a NEW file: create it yourself with an empty SEARCH.", example))
+                    read_set = list(dict.fromkeys(read_set + near + missing))
+                    system = prompt("fix")
+                    self.log("need_missing_files", id=t["id"], files=",".join(missing))
+                    continue
+                unseen = [p for p in need if p not in read_set or p in cut]
+                if unseen and any(p in cut for p in unseen):     # it asked for files we cut off: show those first
+                    read_set = list(dict.fromkeys(unseen + read_set))
+                if unseen and need_rounds < 2:        # give it the files it asked for (free, once or twice)
+                    need_rounds += 1
+                    read_set = list(dict.fromkeys(read_set + unseen[:4]))
+                    self.log("need_files", id=t["id"], files=",".join(unseen[:4]))
+                    continue
+                t["attempts"] += 1                     # it asked for files it already has: push it to answer
+                feedback = "You already have %s in CURRENT FILES above. Reply with edit blocks now. %s" % (", ".join(need), SMALL_FILE_HINT)
+                system = prompt("fix")
+                self.log("need_known_files", id=t["id"])
+                continue
+
+            t["attempts"] += 1
+            if not blocks:
+                if self.llm.last_finish == "length" or ("SEARCH" in reply and "REPLACE" not in reply):
+                    feedback = ("Your reply was CUT OFF before >>>>>>> REPLACE because it was too long. Never copy whole "
+                                "files into SEARCH; use a short SEARCH (3-15 lines). " + SMALL_FILE_HINT)
+                else:
+                    feedback = "Your reply had no valid edit blocks. Use the exact FILE/SEARCH/REPLACE format."
+                self.log("no_edits", id=t["id"], attempt=t["attempts"])
+                system = prompt("fix")
+                continue
+
+            changed, errs = edits.apply(self.repo, blocks)
+            touched.update(changed)
+            read_set = list(dict.fromkeys(read_set + changed))
+            ok, feedback = self.verify(sorted(touched), errs)
+            self.log("task_check", id=t["id"], attempt=t["attempts"], ok=ok, changed=len(changed), apply_errors=len(errs))
+            if ok:
+                self.commit_task(t, touched)
+                return
+            system = prompt("fix")
+
+        self.revert(touched)   # give up: roll back only what this task touched, keep the run going
+        t.update(status="failed", finished=now(), last_error=(feedback or "")[:1500])
+        self.log("task_failed", id=t["id"], attempts=t["attempts"])
+
+    def commit_task(self, t, touched):
+        R.git(self.repo, "add", "-A", "--", ".", ":(exclude).factory")
+        code, _ = R.git(self.repo, "commit", "-q", "-m", "factory(%s): %s" % (t["id"], t["title"]))
+        _, sha = R.git(self.repo, "rev-parse", "--short", "HEAD")
+        t.update(status="done" if code == 0 else "no_change", commit=sha if code == 0 else None,
+                 files=sorted(touched), finished=now())
+        if code != 0:
+            t["notes"].append("the model's edits left the code unchanged")
+        self.log("task_done", id=t["id"], commit=t["commit"])
+        if code == 0:
+            self.save()
+            self.push(t["id"])
+
+    def verify(self, touched, apply_errors):
+        """Return (ok, feedback). Gates: edits applied, standards rules, and every check that was green at baseline."""
+        problems = []
+        if apply_errors:
+            problems.append("EDIT BLOCKS THAT FAILED TO APPLY:\n" + "\n".join(apply_errors))
+        std = standards.check(self.repo, touched, self.rules, R.list_files(self.repo, limit=3000))
+        self.state.setdefault("standards_runs", []).append({"files": touched, "ok": std["ok"], "findings": std["findings"]})
+        if not std["ok"]:
+            problems.append(standards.format_findings(std))
+        checks = R.run_checks(self.repo, self.state["commands"], self.check_timeout())
+        self.note_tests(checks)
+        self.state["last_checks"] = {k: {"ok": v["ok"], "cmd": v["cmd"]} for k, v in checks.items()}
+        for name in self.state.get("gating", []):
+            c = checks.get(name)
+            if c and not c["ok"]:
+                problems.append("`%s` FAILED (exit %s):\n%s" % (c["cmd"], c["code"], c["output"]))
+        return not problems, "\n\n".join(problems)
+
+    def revert(self, touched):
+        for p in touched:
+            code, _ = R.git(self.repo, "ls-files", "--error-unmatch", p)
+            if code == 0:
+                R.git(self.repo, "checkout", "-q", "HEAD", "--", p)
+            elif os.path.isfile(os.path.join(self.repo, p)):
+                os.remove(os.path.join(self.repo, p))
+        self.log("reverted", files=len(touched))
+
+    # ------------------------------------------------------------------ change requests
+    def cr_sources(self):
+        found = []
+        for pattern in self.cfg.get("cr_globs", ["CHANGE_REQUEST*.md", "change-requests/*.md", "change_requests/*.md"]):
+            base = os.path.expanduser(pattern if os.path.isabs(os.path.expanduser(pattern)) else os.path.join(self.repo, pattern))
+            for path in sorted(glob.glob(base)):
+                with open(path, errors="replace") as f:
+                    found.append((path, f.read()))
+        cmd = self.cfg.get("cr_command")
+        if cmd:
+            code, out = R.sh(cmd, self.repo, timeout=60)
+            if code == 0 and out.strip():
+                found.append(("cr_command", out))
+        return found + self.issue_sources()
+
+    def check_change_requests(self):
+        for src, text in self.cr_sources():
+            h = hashlib.sha1(text.strip().encode()).hexdigest()
+            if not text.strip() or h in self.state["seen_cr_hashes"]:
+                continue
+            self.state["seen_cr_hashes"].append(h)
+            issue = int(src[6:]) if src.startswith("issue#") else None
+            if issue:
+                self.state.setdefault("seen_issues", []).append(issue)
+            elif src != "cr_command":
+                self.add_human("change_request", "a person wrote %s" % os.path.basename(src))
+            self.log("change_request", source=os.path.basename(src))
+            if self.status == "done":
+                self.set_status("working")
+            cr = self.apply_change_request(src, text)
+            if issue:
+                cr["issue"] = issue
+                self.github("POST", "/issues/%d/comments" % issue,
+                            {"body": "Picked up by the factory as change request %d. Planned tasks: %s.\n\n%s"
+                                     % (cr["n"], ", ".join(cr["added"]) or "none", cr.get("impact", ""))})
+            self.save()
+
+    def apply_change_request(self, src, text):
+        plan_view = [{"id": t["id"], "title": t["title"], "status": t["status"], "files": t.get("files") or t["files_to_change"]}
+                     for t in self.state["tasks"]]
+        user = ("ORIGINAL REQUIREMENT:\n%s\n\nCHANGE REQUEST:\n%s\n\nCURRENT PLAN:\n%s\n\nPROJECT STANDARDS:\n%s\n\nREPOSITORY MAP:\n%s"
+                % (self.state["requirement"], text, json.dumps(plan_view, indent=1), self.standards_for(text), R.repo_map(self.repo)))
+        try:
+            r = self.ask_json("plan", prompt("replan"), user, "new_tasks")
+        except (LLMError, ValueError) as e:
+            self.log("replan_failed", error=str(e)[:150])
+            r = {"impact": "re-planning failed, so the change request is handled as one task", "new_acceptance_criteria": [],
+                 "drop_task_ids": [], "new_tasks": [{"id": "C1", "title": "Implement change request", "description": text}]}
+        n = len(self.state["change_requests"]) + 1
+        dropped = []
+        for t in self.state["tasks"]:
+            if t["status"] == "pending" and t["id"] in r.get("drop_task_ids", []):
+                t["status"] = "dropped"
+                t["notes"].append("dropped by change request %d" % n)
+                dropped.append(t["id"])
+        new_tasks = []
+        for i, nt in enumerate(r.get("new_tasks", []), 1):
+            task = self.new_task(nt, i, prefix="C")
+            task["id"], task["change_request"] = "CR%d-%s" % (n, task["id"]), n
+            new_tasks.append(task)
+        new_tasks += self.coverage_tasks(r.get("new_acceptance_criteria", []), new_tasks, "CR%d-COV" % n)
+        # CR tasks run before the remaining original tasks
+        at = next((i for i, t in enumerate(self.state["tasks"]) if t["status"] == "pending"), len(self.state["tasks"]))
+        self.state["tasks"][at:at] = new_tasks
+        self.state["analysis"].setdefault("acceptance_criteria", []).extend(r.get("new_acceptance_criteria", []))
+        cr = {"n": n, "source": src, "received": now(), "text": text.strip(), "impact": r.get("impact", ""),
+              "dropped": dropped, "added": [t["id"] for t in new_tasks]}
+        self.state["change_requests"].append(cr)
+        self.artifact("cr-%d.json" % n, cr)
+        self.log("replanned", cr=n, added=len(new_tasks), dropped=len(dropped))
+        return cr
+
+    def watch(self):
+        """Work finished early: keep polling for change requests until watch_until; handle each fully."""
+        if not self.watch_until:
+            return
+        while dt.datetime.now() < self.watch_until:
+            self.set_stage("watch")
+            before = len(self.state["change_requests"])
+            self.check_change_requests()
+            if len(self.state["change_requests"]) > before:
+                self.finish_round()
+                self.wrap_up()
+            self.state["phase"], self.state["heartbeat"] = "watching", now()
+            self.save()
+            time.sleep(self.cfg.get("watch_interval_s", 30))
+
+    # ------------------------------------------------------------------ acceptance tests
+    def acceptance_test_path(self):
+        if self.cfg.get("acceptance_test_path"):
+            return self.cfg["acceptance_test_path"]
+        tests = [f for f in R.list_files(self.repo, limit=3000) if TEST_FILE.search(f)]
+        if not tests:
+            return None
+        sample, d = tests[0], os.path.dirname(tests[0])
+        if sample.endswith(".py"):
+            return os.path.join(d, "test_acceptance.py")
+        if re.search(r"\.test\.tsx?$", sample):
+            return os.path.join(d or "tests", "acceptance.test.ts")
+        if re.search(r"\.test\.jsx?$", sample):
+            return os.path.join(d or "tests", "acceptance.test.js")
+        if sample.endswith("_test.go"):
+            return os.path.join(d, "acceptance_test.go")
+        if sample.endswith("Test.kt"):
+            return os.path.join(d, "AcceptanceTest.kt")
+        if sample.endswith(".swift"):
+            return os.path.join(d, "AcceptanceTests.swift")
+        return None
+
+    def acceptance(self):
+        """A separate TESTER writes black-box tests from the acceptance criteria (re-run after every change request).
+        If they fail, one fix task must make the CODE pass. Tests that still fail are removed and reported as known gaps."""
+        path = self.acceptance_test_path()
+        round_no = len(self.state["change_requests"])
+        prev = self.state.get("acceptance") or {}
+        if prev.get("round") == round_no:
+            return
+        if not path or "test" not in self.state.get("gating", []) or self.time_left() < 420:
+            self.log("acceptance_skipped", reason="no test framework, no green test gate, or no time")
+            return
+        acc = {"path": path, "round": round_no}
+        self.state["acceptance"] = acc
+        self.set_stage("acceptance")
+        changed = self.changed_files()
+        examples = [f for f in R.list_files(self.repo, 3000) if TEST_FILE.search(f) and f != path][:2]
+        user = ("REQUIREMENT:\n%s\n\n%sACCEPTANCE CRITERIA:\n%s\n\nWrite the tests to: %s\n\n"
+                "CODE (for names and imports only; test the REQUIREMENT):\n%s"
+                % (self.state["requirement"],
+                   "".join("CHANGE REQUEST %d:\n%s\n\n" % (c["n"], c["text"]) for c in self.state["change_requests"]),
+                   "\n".join(self.state["analysis"]["acceptance_criteria"]), path,
+                   R.read_files(self.repo, changed + examples, self.cfg.get("max_context_chars", 24000))))
+        try:
+            reply = self.chat("test", prompt("acceptance"), user)
+        except LLMError as e:
+            acc["result"] = "tester unavailable: %s" % str(e)[:150]
+            return
+        self.save_reply("AT%d" % round_no, 1, reply)
+        blocks = [b for b in edits.parse(reply)[0] if b[0] == path]
+        if not blocks:  # some models answer with a bare fenced block for the one file they were asked for
+            m = re.search(r"```[^\n]*\n(.*?)\n```", reply, re.S)
+            if m and len(m.group(1)) > 80:
+                blocks = [(path, "", m.group(1))]
+        if not blocks:
+            acc["result"] = "tester produced no test file"
+            self.log("acceptance_none")
+            return
+        edits.apply(self.repo, blocks)
+        first = R.run_checks(self.repo, {"test": self.state["commands"]["test"]}, self.check_timeout())["test"]
+        self.note_tests({"test": first})
+        self.log("acceptance_run", ok=first["ok"])
+        if first["ok"]:
+            R.git(self.repo, "add", "--", path)
+            R.git(self.repo, "commit", "-q", "-m", "factory(AT%d): acceptance tests from the requirement" % round_no)
+            acc["result"] = "all acceptance tests pass"
+            self.push("AT%d" % round_no)
+            self.save()
+            return
+        fix = self.new_task({"id": "AT%d-FIX" % round_no, "title": "Make the code pass the acceptance tests",
+                             "description": ("Independent acceptance tests in %s fail. Fix the APPLICATION CODE so they pass. "
+                                             "Do NOT edit %s unless a test plainly contradicts the requirement.\n\nFailing output:\n%s")
+                                            % (path, path, first["output"][-2500:]),
+                             "files_to_read": [path], "files_to_change": [c for c in changed if not TEST_FILE.search(c)][:4],
+                             "acceptance": [ac_key(x) for x in self.state["analysis"]["acceptance_criteria"]]}, 1)
+        self.state["tasks"].append(fix)
+        self.save()
+        self.run_task(fix)
+        if fix["status"] == "done":
+            acc["result"] = "acceptance tests failed at first; the code was fixed to pass them"
+        else:
+            again = R.run_checks(self.repo, {"test": self.state["commands"]["test"]}, self.check_timeout())["test"]
+            acc["failing_output"] = (first if again["ok"] else again)["output"][-2500:]
+            full = os.path.join(self.repo, path)
+            if os.path.exists(full) and R.git(self.repo, "ls-files", "--error-unmatch", path)[0] != 0:
+                os.remove(full)   # keep the build green; the failures are reported as known gaps
+            acc["result"] = "acceptance tests still fail; test file removed to keep the build green (see known gaps)"
+        self.log("acceptance_result", result=acc["result"])
+        self.save()
+
+    # ------------------------------------------------------------------ review
+    def review(self):
+        if self.time_left() < 120:
+            return
+        self.set_stage("review")
+        _, diff = R.git(self.repo, "diff", self.state["base_commit"], "HEAD", "--", ".", ":(exclude).factory")
+        checks = R.run_checks(self.repo, self.state["commands"], self.check_timeout())
+        self.note_tests(checks)
+        self.state["final_checks"] = {k: {"ok": v["ok"], "cmd": v["cmd"], "output": v["output"][-1500:]} for k, v in checks.items()}
+        self.state["final_standards"] = standards.check(self.repo, self.changed_files(), self.rules, R.list_files(self.repo, limit=3000))
+        acc = self.state.get("acceptance") or {}
+        task_view = "\n".join("%s [%s] covers %s: %s" % (t["id"], t["status"], ",".join(t["acceptance"]) or "-", t["title"])
+                              for t in self.state["tasks"])
+        user = ("ACCEPTANCE CRITERIA:\n%s\n\nTASKS (a failed or skipped task's code was ROLLED BACK and is NOT in the diff):\n%s"
+                "\n\nINDEPENDENT ACCEPTANCE TESTS: %s\n%s\n\nCHECK RESULTS:\n%s\n\nSTANDARDS:\n%s\n\nDIFF:\n%s"
+                % ("\n".join(self.state["analysis"]["acceptance_criteria"]), task_view,
+                   acc.get("result", "not run"), acc.get("failing_output", "")[-1200:],
+                   "\n".join("%s: %s" % (k, "PASS" if v["ok"] else "FAIL") for k, v in checks.items()),
+                   standards.format_findings(self.state["final_standards"]), R.tail(diff, 30000)))
+        try:
+            rv = self.ask_json("review", prompt("review"), user, "criteria")
+        except (LLMError, ValueError) as e:
+            rv = {"criteria": [], "issues": [], "verdict": "review unavailable: %s" % str(e)[:150]}
+        self.state["review"] = rv
+        self.artifact("03-review.json", rv)
+        self.log("reviewed", verdict=rv.get("verdict", "")[:80])
+        # one round of follow-up fixes for high-severity issues per review round, if time allows
+        highs = [i for i in rv.get("issues", []) if i.get("severity") == "high"]
+        round_no = len(self.state["change_requests"])
+        if highs and self.state.get("review_fix_round") != round_no and self.time_left() > 600:
+            self.state["review_fix_round"] = round_no
+            for k, issue in enumerate(highs[:2], 1):
+                self.state["tasks"].append(self.new_task({
+                    "id": "R%d.%d" % (round_no, k), "title": "Review fix: " + issue.get("problem", "")[:60],
+                    "description": "%s\nSuggested fix: %s" % (issue.get("problem", ""), issue.get("fix", "")),
+                    "files_to_read": [issue["file"]] if issue.get("file") else [],
+                    "files_to_change": [issue["file"]] if issue.get("file") else []}, k))
+            self.build_all()
+            self.review()
+        self.save()
+
+    # ------------------------------------------------------------------ main
+    def finish_round(self):
+        """Build everything pending, then acceptance tests and review."""
+        self.state["phase"] = "build"
+        self.set_stage("build")
+        self.save()
+        self.build_all()
+        self.acceptance()
+        self.state["phase"] = "review"
+        self.save()
+        self.review()
+
+    def wrap_up(self):
+        """End of a round: check main from a fresh clone, commit the report, push, update the issues, say done."""
+        self.verify_fresh_clone()
+        self.save()
+        self.publish_report()
+        self.push("report")
+        self.close_issues()
+        self.status = "done"
+        self.floor.done(self.done_message())
+        self.save()
+
+    def verify_fresh_clone(self):
+        """The judges clone main and run install, database reset, type check, test, build. Do the same, and report it."""
+        if not self.cfg.get("fresh_clone_check", True) or self.time_left() < 300:
+            return
+        cmds = self.state.get("commands") or {}
+        steps = [(k, cmds.get(k)) for k in ("install", "db", "typecheck", "test", "build") if cmds.get(k)]
+        if not steps:
+            return
+        self.floor.beat(force=True)
+        tmp = tempfile.mkdtemp(prefix="factory-fresh-")
+        res = {"at": now(), "steps": {}}
+        try:
+            code, out = R.git(self.repo, "clone", "-q", self.repo, os.path.join(tmp, "repo"))
+            if code:
+                res["error"] = out[-300:]
+            else:
+                where = os.path.join(tmp, "repo")
+                for k, cmd in steps:
+                    c, o = R.sh(cmd, where, timeout=self.cfg.get("install_timeout_s", 900) if k == "install" else self.check_timeout())
+                    res["steps"][k] = {"ok": c == 0, "cmd": cmd, "output": "" if c == 0 else R.tail(o, 1200)}
+                    if c and k == "install":
+                        break
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        res["ok"] = not res.get("error") and all(v["ok"] for v in res["steps"].values())
+        self.state["fresh_clone"] = res
+        self.log("fresh_clone", ok=res["ok"], **{k: v["ok"] for k, v in res["steps"].items()})
+
+    def run(self):
+        def on_term(signum, frame):            # the dashboard's Stop: finish cleanly (report, push, tell the screen)
+            raise SystemExit("stopped by a person")
+        try:
+            signal.signal(signal.SIGTERM, on_term)
+        except ValueError:                     # not the main thread
+            pass
+        self.floor.start()
+        crashed = None
+        try:
+            if self.state["phase"] == "init":
+                self.set_stage("setup")
+                self.setup()
+            if self.state["phase"] == "analyze":
+                self.analyze()
+            if self.state["phase"] == "plan":
+                self.plan()
+            for t in self.state["tasks"]:          # a crash mid-task leaves it in_progress: retry it on resume
+                if t["status"] == "in_progress":
+                    t["status"], t["attempts"] = "pending", 0
+            self.finish_round()
+            self.wrap_up()
+            self.watch()
+            self.state["phase"] = "done"
+        except SystemExit as e:
+            crashed = str(e) or "stopped"
+            self.state["stopped"] = crashed
+            self.log("stopped", reason=crashed)
+        except Exception as e:   # never die silently: record it and still write the report
+            crashed = repr(e)
+            self.state["fatal"] = repr(e)
+            self.log("fatal", error=repr(e))
+            raise
+        finally:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            self.state["finished"] = dt.datetime.now().isoformat(timespec="seconds")
+            self.save()
+            self.publish_report()
+            self.push("final")
+            if crashed:
+                self.floor.stop("blocked", "Stopped: %s" % crashed)
+            else:
+                self.floor.stop()
+
+    def publish_report(self):
+        """Copy the report to the repo root and commit it with the run artifacts."""
+        shutil.copy(os.path.join(self.fdir, "REPORT.md"), os.path.join(self.repo, "FACTORY_REPORT.md"))
+        art = os.path.join(self.repo, "factory-run")
+        os.makedirs(art, exist_ok=True)
+        for f in glob.glob(os.path.join(self.fdir, "*")):
+            if os.path.isfile(f) and not f.endswith(".tmp"):
+                shutil.copy(f, art)
+        replies = os.path.join(self.fdir, "replies")
+        if os.path.isdir(replies):
+            shutil.copytree(replies, os.path.join(art, "replies"), dirs_exist_ok=True)
+        R.git(self.repo, "add", "-f", "FACTORY_REPORT.md", "factory-run")
+        R.git(self.repo, "commit", "-q", "-m", "factory: run report and artifacts")
+        self.log("report", path="FACTORY_REPORT.md")

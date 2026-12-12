@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# End-to-end test of the factory's mechanics against the scripted mock model.
+# It checks: plan, build, the standards gate catching a secret, the fix loop, commits,
+# a change request arriving during the watch phase, review, and the report.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$(mktemp -d)"
+PORT=18765
+FLOOR_PORT=18766
+trap 'kill $MOCK $FLOOR 2>/dev/null || true; rm -rf "$WORK"' EXIT
+
+python3 "$HERE/tests/mock/mock_llm.py" $PORT & MOCK=$!
+python3 "$HERE/tests/mock/floor_mock.py" $FLOOR_PORT "$WORK/floor.jsonl" & FLOOR=$!
+
+mkdir -p "$WORK/repo" && cd "$WORK/repo"
+git init -q && git config user.email factory@example.com && git config user.name factory
+cat > calc.py <<'EOF'
+def add(a, b):
+    return a + b
+EOF
+cat > test_calc.py <<'EOF'
+import unittest
+
+import calc
+
+
+class TestCalc(unittest.TestCase):
+    def test_add(self):
+        self.assertEqual(calc.add(2, 3), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
+EOF
+git add -A && git commit -qm init
+# a remote, like the GitHub repo on the day: the factory must push its work to the default branch
+git init -q --bare "$WORK/origin.git" && git remote add origin "$WORK/origin.git"
+git push -q origin HEAD && git remote set-head origin -a >/dev/null
+echo "Add subtract to calc, and a config loader for Potato login settings." > "$WORK/REQ.md"
+
+cat > "$WORK/config.json" <<EOF
+{ "llm": { "base_url": "http://127.0.0.1:$PORT/v1", "models": {"default": ["mock"]}, "retries": 1 },
+  "commands": { "test": "python3 -m unittest -q" },
+  "floor": { "url": "http://127.0.0.1:$FLOOR_PORT", "token": "test", "interval_s": 3 },
+  "watch_until": "45s", "watch_interval_s": 2, "hard_stop": "10m" }
+EOF
+
+sleep 0.5
+python3 "$HERE/run.py" run --repo "$WORK/repo" --req "$WORK/REQ.md" --config "$WORK/config.json" > "$WORK/out.log" 2>&1 & RUN=$!
+# drop the change request once the first review has finished
+for i in $(seq 1 40); do grep -q reviewed "$WORK/out.log" && break; sleep 0.5; done
+printf "Also add multiply(a, b) to calc.\n" > "$WORK/repo/CHANGE_REQUEST.md"
+wait $RUN
+cat "$WORK/out.log"
+
+echo; echo "=== assertions"
+fail=0
+check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi; }
+check "subtract implemented"      "grep -q 'def subtract' calc.py"
+check "multiply implemented (CR)" "grep -q 'def multiply' calc.py"
+check "secret removed by fix loop" "! grep -q abcdef1234567890 config.py"
+check "standards gate caught it"  "grep -q SEC-001 .factory/log.jsonl || grep -q '\"SEC-001' .factory/state.json"
+check "tests pass"                "python3 -m unittest -q 2>/dev/null"
+check "one commit per task"       "[ \$(git log --oneline | grep -c 'factory(') -eq 3 ]"
+check "report committed"          "git show --stat HEAD | grep -q FACTORY_REPORT.md"
+check "CR in report"              "grep -q 'CR1' FACTORY_REPORT.md"
+check "pushed to the remote"      "[ \"\$(git rev-parse HEAD)\" = \"\$(git --git-dir=$WORK/origin.git rev-parse HEAD)\" ]"
+check "worked on the default branch" "[ \"\$(git rev-parse --abbrev-ref HEAD)\" = \"\$(git --git-dir=$WORK/origin.git symbolic-ref --short HEAD)\" ]"
+check "fresh clone check passed"  "grep -q 'all steps pass' FACTORY_REPORT.md"
+check "CR file counted as human"  "grep -q '| Human interventions | 1 |' FACTORY_REPORT.md"
+check "floor: stages sent"        "grep -q '\"type\": \"pipeline\"' $WORK/floor.jsonl"
+check "floor: heartbeats sent"    "[ \$(grep -c '\"type\": \"heartbeat\"' $WORK/floor.jsonl) -ge 3 ]"
+check "floor: done sent"          "grep -q '\"type\": \"done\"' $WORK/floor.jsonl"
+check "floor: tokens reported"    "grep -q 'input_tokens' $WORK/floor.jsonl"
+check "floor: no rejected message" "! grep -q '\"problems\": \\[\"' $WORK/floor.jsonl"
+echo; git log --oneline; echo
+cat FACTORY_REPORT.md
+exit $fail

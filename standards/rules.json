@@ -1,0 +1,449 @@
+{
+  "_doc": "Deterministic standards gate. Edit at kickoff when the code standards are announced. kind: forbid | require_if. level: error (blocks the task) | warn (reported only).",
+  "rules": [
+    {
+      "id": "POTATO-001-no-other-auth-provider",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.py",
+        "*.java",
+        "*.kt",
+        "*.go",
+        "package.json",
+        "requirements.txt",
+        "pom.xml",
+        "build.gradle*"
+      ],
+      "pattern": "(passport-local|passport-google|next-auth/providers/(?!.*potato)|@auth0/|firebase/auth|firebase-admin/auth|aws-amplify|amazon-cognito|@clerk/|@supabase/auth|keycloak-js|django\\.contrib\\.auth\\.views|flask_login)",
+      "message": "Apps must use Potato (the company sign-in) for sign-in, not another identity provider.",
+      "fix": "Remove the other auth library and implement the Potato OAuth 2.0 Authorization Code + PKCE flow as described in standards/auth-potato.md."
+    },
+    {
+      "id": "POTATO-002-no-local-passwords",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.py",
+        "*.java",
+        "*.kt",
+        "*.go"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "test_*.py"
+      ],
+      "pattern": "(bcrypt\\.(hash|compare)|argon2\\.(hash|verify)|password_hash\\s*=|passwordHash|\\bhashPassword\\b|/signup\\b|/register\\b.*password)",
+      "message": "The app must not store or check passwords itself; Potato handles identity via Google Workspace SSO.",
+      "fix": "Delete the password logic. Identify users from the Potato token (/auth/userinfo or the verified id_token)."
+    },
+    {
+      "id": "POTATO-003-no-self-issued-tokens",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.py",
+        "*.java",
+        "*.kt",
+        "*.go"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "test_*.py",
+        "*_test.go"
+      ],
+      "pattern": "(jwt\\.sign\\(|jsonwebtoken.*sign|jwt\\.encode\\(|Jwts\\.builder\\(\\))",
+      "message": "The app must not mint its own login JWTs; Potato issues RS256 access/id tokens.",
+      "fix": "Use Potato's access_token; verify it via JWKS at {{POTATO_URL}}/.well-known/jwks.json (iss=potato) or call /auth/userinfo."
+    },
+    {
+      "id": "POTATO-004-pkce-required",
+      "kind": "require_if",
+      "level": "error",
+      "trigger": "response_type|['\"`/]auth\\?",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.py",
+        "*.java",
+        "*.kt",
+        "*.go"
+      ],
+      "pattern": "code_challenge_method.{0,20}S256",
+      "message": "Potato requires Authorization Code + PKCE with code_challenge_method=S256 on every /auth redirect.",
+      "fix": "Generate code_verifier (32 random bytes, base64url), code_challenge = base64url(sha256(verifier)), send code_challenge + code_challenge_method=S256 + state."
+    },
+    {
+      "id": "POTATO-005-state-check",
+      "kind": "require_if",
+      "level": "warn",
+      "trigger": "code_challenge",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.py",
+        "*.java",
+        "*.kt",
+        "*.go"
+      ],
+      "pattern": "\\bstate\\b",
+      "message": "Send a random `state` on /auth and verify it in the callback (CSRF protection).",
+      "fix": "Store state with the code_verifier in the server session; compare on /callback before exchanging the code."
+    },
+    {
+      "id": "SEC-001-no-hardcoded-secrets",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*"
+      ],
+      "exclude": [
+        "*.md",
+        "*.example",
+        ".env.example",
+        "*.lock",
+        "package-lock.json"
+      ],
+      "pattern": "(client_?secret|CLIENT_SECRET|api_?key|API_KEY|password)\\s*[:=]\\s*['\"][A-Za-z0-9_\\-]{12,}['\"]",
+      "message": "Secrets must not be committed. Potato client_secret is shown once and must come from the environment.",
+      "fix": "Read it from an env var (e.g. POTATO_CLIENT_SECRET) and document it in .env.example with a placeholder."
+    },
+    {
+      "id": "SEC-002-no-secret-in-frontend",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.jsx",
+        "*.tsx",
+        "*.vue",
+        "*.svelte",
+        "src/app/**/page.*",
+        "src/pages/**",
+        "src/components/**"
+      ],
+      "pattern": "(NEXT_PUBLIC_|VITE_|REACT_APP_)[A-Z_]*SECRET",
+      "message": "client_secret must stay on the server; the token exchange is a backend call.",
+      "fix": "Move the /auth/token exchange into a backend route; the browser only does the redirect."
+    },
+    {
+      "id": "UI-001-no-foreign-ui-kit",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "package.json"
+      ],
+      "pattern": "(@mui/|@material-ui/|from ['\"]antd|\"antd\"|@chakra-ui/|react-bootstrap|@mantine/|semantic-ui-react|@headlessui/|primereact|@radix-ui/|from ['\"](@/|\\.{1,2}/)+components/ui/)",
+      "message": "Apps build UI only from {{SUNSET_PKG}}. No other component kit, no Radix, no copied shadcn source (components/ui).",
+      "fix": "Import the equivalent component from \"{{SUNSET_PKG}}\" (see standards/ui-sunset.md and node_modules/{{SUNSET_PKG}}/agents/components/)."
+    },
+    {
+      "id": "UI-002-no-raw-form-controls",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "*.stories.*"
+      ],
+      "pattern": "<(button|input|select|textarea|dialog|table)[\\s>/]",
+      "message": "Use Sunset UI components instead of raw HTML controls.",
+      "fix": "Use Button, Input, Select, Textarea, Dialog or Table from \"{{SUNSET_PKG}}\"."
+    },
+    {
+      "id": "UI-003-no-sunset-restyle",
+      "kind": "sunset_seal",
+      "level": "error",
+      "files": [
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "*.stories.*"
+      ],
+      "message": "Sunset components can't be restyled: className, style, asChild and render are dropped.",
+      "fix": "Remove the prop. For spacing, wrap it in your own element: <div className=\"mt-4\"><Button/></div>, or use the layout props (Stack gap, GridItem span, Button fullWidth)."
+    },
+    {
+      "id": "UI-004-no-token-override",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.css",
+        "*.scss"
+      ],
+      "pattern": "--(sunset|sn)-[\\w-]+\\s*:",
+      "message": "Never set --sunset-* or --sn-* variables; only read them with var(...).",
+      "fix": "Delete the override. Use the default theme as it is."
+    },
+    {
+      "id": "UI-005-provider-required",
+      "kind": "require_if",
+      "level": "error",
+      "trigger": "{{SUNSET_PKG}}",
+      "trigger_files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx"
+      ],
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx"
+      ],
+      "pattern": "<SunsetProvider\\b",
+      "message": "The app root must wrap the app in SunsetProvider, or dialogs, menus and selects throw and the page goes blank.",
+      "fix": "Wrap the app once in SunsetProvider (Next.js: app/providers.tsx 'use client' with navigate={(h)=>router.push(h)}, used in app/layout.tsx)."
+    },
+    {
+      "id": "UI-006-styles-imported",
+      "kind": "require_if",
+      "level": "error",
+      "trigger": "{{SUNSET_PKG}}",
+      "trigger_files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx"
+      ],
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx"
+      ],
+      "pattern": "{{SUNSET_PKG}}/styles\\.css",
+      "message": "Import {{SUNSET_PKG}}/styles.css (and base.css) once at the app's entry point.",
+      "fix": "Add import \"{{SUNSET_PKG}}/styles.css\" and import \"{{SUNSET_PKG}}/base.css\" to the root layout or main.tsx."
+    },
+    {
+      "id": "UI-007-default-theme-only",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.css"
+      ],
+      "pattern": "sunset-ui/[^'\"]*(lime|outfit|violet)",
+      "message": "Every app uses the default theme; the lime, outfit and violet themes are internal to the docs.",
+      "fix": "Remove that import; styles.css already includes the default theme."
+    },
+    {
+      "id": "UI-008-no-raw-colour",
+      "kind": "forbid",
+      "level": "warn",
+      "files": [
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "*.stories.*"
+      ],
+      "pattern": "(['\"`]#[0-9a-fA-F]{3,8}['\"`]|rgba?\\()",
+      "message": "No hard-coded colours in JSX.",
+      "fix": "Read a Sunset token: var(--sunset-status-success|warning|info), var(--sunset-destructive), with -subtle variants."
+    },
+    {
+      "id": "UI-009-no-arbitrary-tailwind",
+      "kind": "forbid",
+      "level": "warn",
+      "files": [
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "*.stories.*"
+      ],
+      "pattern": "className=[\"'{`][^\"'`]*\\b[a-z][\\w-]*-\\[[^\\]]+\\]",
+      "message": "No Tailwind arbitrary values (w-[13px]).",
+      "fix": "Use a standard Tailwind scale value, or Sunset layout props."
+    },
+    {
+      "id": "UI-010-no-foreign-icons",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "package.json"
+      ],
+      "pattern": "(react-icons|@fortawesome/|@heroicons/|@mui/icons-material|lucide-react|@tabler/icons|@radix-ui/react-icons|react-feather|@iconify/)",
+      "message": "Sunset uses Phosphor icons (@phosphor-icons/react) plus its own AI icons. No other icon set.",
+      "fix": "Import the icon from \"@phosphor-icons/react\" (weight=\"duotone\" for picture icons, default weight for glyphs)."
+    },
+    {
+      "id": "SEC-003-no-npm-token-in-repo",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        ".npmrc"
+      ],
+      "pattern": "_authToken\\s*=\\s*(?!\\$\\{)\\S+",
+      "message": "The private registry token belongs in ~/.npmrc (home folder), never in the project.",
+      "fix": "Keep only '{{SUNSET_SCOPE}}:registry={{NPM_REGISTRY}}' in the project .npmrc."
+    },
+    {
+      "id": "UI-011-icon-weight",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*"
+      ],
+      "pattern": "weight=[\"'{]+(thin|light|fill)[\"'}]+",
+      "message": "Phosphor icons in Sunset are never thin, light or fill.",
+      "fix": "Use weight=\"duotone\" for picture icons, and no weight for glyphs (check, plus, x, arrows, chevrons)."
+    },
+    {
+      "id": "UI-012-motion-tokens",
+      "kind": "forbid",
+      "level": "warn",
+      "files": [
+        "*.css",
+        "*.scss",
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*"
+      ],
+      "pattern": "(transition|animation)(-duration)?\\s*[:=]\\s*[\"'{]?[^;\"'}]*\\b\\d+m?s\\b",
+      "message": "Use Sunset's motion tokens, not hard-coded durations.",
+      "fix": "Use var(--sunset-duration-fast|base|slow) with var(--sunset-ease-standard|emphasised)."
+    },
+    {
+      "id": "UI-013-radius-tokens",
+      "kind": "forbid",
+      "level": "warn",
+      "files": [
+        "*.css",
+        "*.scss",
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*"
+      ],
+      "pattern": "border-?[rR]adius\\s*[:=]\\s*[\"'{]?\\s*\\d+(px|rem)",
+      "message": "Use Sunset radius tokens, not pixel values.",
+      "fix": "Use var(--sunset-radius-sm|md|lg|xl|2xl|3xl|4xl) or --sunset-radius-card."
+    },
+    {
+      "id": "UI-014-gap-steps",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*"
+      ],
+      "pattern": "<(Stack|Grid)\\b[^>]*\\bgap=\\{(5|7|9|10|11|1[3-9]|[2-9]\\d)\\}",
+      "message": "Stack/Grid gap must be a Sunset space step: 1, 2, 3, 4, 6, 8 or 12.",
+      "fix": "Pick the nearest step: gap={4} (1rem), gap={6} (1.5rem), gap={8} (2rem), gap={12} (3rem)."
+    },
+    {
+      "id": "UI-015-no-foreign-fonts",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.css",
+        "*.scss",
+        "*.jsx",
+        "*.tsx",
+        "*.html"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*"
+      ],
+      "pattern": "(fonts\\.googleapis\\.com|next/font/google|font-family\\s*:\\s*(?!var\\(--sunset)|fontFamily\\s*:\\s*['\"])",
+      "message": "Sunset ships its own fonts (Inter, Urbanist, Geist Mono). Don't add others.",
+      "fix": "Remove the font import or font-family. If needed, read var(--sunset-font-heading|inter|geist-mono)."
+    },
+    {
+      "id": "UI-016-no-raw-shadow-or-z",
+      "kind": "forbid",
+      "level": "warn",
+      "files": [
+        "*.css",
+        "*.scss",
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*"
+      ],
+      "pattern": "(box-?[sS]hadow\\s*[:=]\\s*[\"'{]?\\s*\\d|z-?[iI]ndex\\s*[:=]\\s*[\"'{]?\\s*\\d{2,})",
+      "message": "Use Sunset elevation and z-index tokens.",
+      "fix": "box-shadow: var(--sunset-elevation-1..4); z-index: var(--sunset-z-sticky) or calc(var(--sunset-z-tooltip) + 1)."
+    },
+    {
+      "id": "UI-017-button-props",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.jsx",
+        "*.tsx"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*"
+      ],
+      "pattern": "<Button\\b[^>]*\\b(variant=[\"'](primary|danger|outline|solid|text|tertiary)[\"']|size=[\"'](sm|md|lg|xl|icon)[\"'])",
+      "message": "That Button variant/size doesn't exist in Sunset.",
+      "fix": "variant: default|secondary|primary-outline|ghost|destructive|outline-destructive|link|link-muted|link-destructive; size: xsmall|small|compact|medium|comfortable|large; icon-only: square + aria-label."
+    }
+  ]
+}

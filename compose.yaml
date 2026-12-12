@@ -1,0 +1,23 @@
+# The factory dashboard in Docker:   docker compose up -d --build   ->  http://localhost:8765
+# Stop it with:                      docker compose down
+#
+# Projects, settings and API keys stay on the Mac in ~/factory-projects (mounted at the same path,
+# so runs started outside Docker keep working). Ports are published on 127.0.0.1 only.
+services:
+  factory:
+    build: .
+    image: buildathon-factory:latest
+    container_name: buildathon-factory
+    ports:
+      - "127.0.0.1:8765:8765"           # dashboard
+      - "127.0.0.1:8120-8139:8120-8139" # "Try the app" servers
+    environment:
+      HOME: ${HOME}
+    volumes:
+      - ${HOME}/factory-projects:${HOME}/factory-projects
+      # Next.js starter (read-only) and the npm login for the private package registry (read-only).
+      # Remove these two lines if you only use the Python starter.
+      - ${HOME}/practice/drill-c:${HOME}/practice/drill-c:ro
+      - ${HOME}/.npmrc:${HOME}/.npmrc:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach Ollama on the Mac (needed on Linux; harmless on Mac)
