@@ -552,10 +552,10 @@ function renderTab(x){const el=$('#r_tab');
   if(RTAB==='screens'){el.innerHTML=SCREENS;return}
   if(RTAB==='browser'){el.innerHTML=browserHtml(x);return}
   if(RTAB==='tasks'){el.innerHTML=`<div class="card pad"><h2>Assumptions the analyst made</h2>${(x.assumptions||[]).length?`<ul style="margin:8px 0 0;padding-left:18px">${x.assumptions.map(a=>`<li>${esc(a)}</li>`).join('')}</ul>`:'<p class="muted small">None yet.</p>'}</div>`;return}
-  if(RTAB==='log'){const prev=$('#logpre'),atBottom=!prev||prev.scrollTop+prev.clientHeight>=prev.scrollHeight-30,verbose=$('#verbose')?$('#verbose').checked:false;
-   const lines=(x.log||'').split('\n').filter(l=>verbose||!/\] (llm |task_start)/.test(l)).map(l=>{const m=l.match(/^(\[\d\d:\d\d:\d\d\]) (\S+)(.*)$/);if(!m)return esc(l);
+  if(RTAB==='log'){const prev=$('#logpre'),atBottom=!prev||prev.scrollTop+prev.clientHeight>=prev.scrollHeight-30,quiet=$('#quiet')?$('#quiet').checked:false;
+   const lines=(x.log||'').split('\n').filter(l=>!quiet||!/\] (llm|llm_start|llm_writing) /.test(l)).map(l=>{const m=l.match(/^(\[\d\d:\d\d:\d\d\]) (\S+)(.*)$/);if(!m)return esc(l);
     const cls=/done|ok=True|pass/.test(m[2]+m[3])?'ok':/fail|error|fatal|revert/.test(m[2]+m[3])?'bad':'ev';return `<span class="t">${m[1]}</span> <span class="${cls}">${esc(m[2])}</span>${esc(m[3])}`});
-   el.innerHTML=`<label class="small muted" style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="verbose" ${verbose?'checked':''} onchange="tick()"> Show every model call</label><pre class="log" id="logpre">${lines.join('\n')}</pre>`;
+   el.innerHTML=`<label class="small muted" style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="quiet" ${quiet?'checked':''} onchange="tick()"> Hide model-call lines</label><pre class="log" id="logpre">${lines.join('\n')}</pre>`;
    const p=$('#logpre');if(atBottom)p.scrollTop=p.scrollHeight;return}
   if(RTAB==='report'){el.innerHTML=`<div class="card pad report">${md(x.report)||'<div class="empty">The report appears after the first step.</div>'}</div>`;return}
   if(RTAB==='req'){el.innerHTML=`<div class="card pad"><div class="req-excerpt" style="max-height:none">${esc(x.requirement)}</div></div>`;return}

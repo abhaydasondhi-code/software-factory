@@ -44,6 +44,9 @@ class LLM:
         self.temperature = cfg.get("temperature", 0.2)
         self.max_tokens = cfg.get("max_tokens", 4096)
         self.timeout = cfg.get("timeout_s", 300)
+        self.stream = cfg.get("stream", True)   # stream replies, so the live log shows progress during long calls
+        self.no_stream = set()                  # endpoints that refused streaming: use plain calls there
+        self.progress_every = cfg.get("progress_every_s", 15)
         self.retries = cfg.get("retries", 4)
         self.extra_headers = cfg.get("headers", {})
         self.log = log
@@ -72,17 +75,62 @@ class LLM:
         roles = ["analyze", "plan", "build", "fix", "test", "review"]
         return {r: [(ep, self.endpoints[ep].get("kind", "free"), m) for ep, m in self._models_for(r)] for r in roles}
 
-    def _post(self, endpoint, model, messages, max_tokens):
+    def _post(self, endpoint, model, messages, max_tokens, role=""):
         ep = self.endpoints[endpoint]
-        body = json.dumps({"model": model, "messages": messages, "temperature": self.temperature,
-                           "max_tokens": max_tokens, "stream": False}).encode()
+        stream = self.stream and endpoint not in self.no_stream
+        payload = {"model": model, "messages": messages, "temperature": self.temperature, "max_tokens": max_tokens, "stream": stream}
+        if stream:
+            payload["stream_options"] = {"include_usage": True}
+        body = json.dumps(payload).encode()
         # Some providers (Groq, behind Cloudflare) block Python's default User-Agent with a 403 "error code: 1010".
         headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT, **self.extra_headers, **(ep.get("headers") or {})}
         if ep.get("api_key"):
             headers["Authorization"] = "Bearer " + ep["api_key"]
         req = urllib.request.Request(ep["base_url"].rstrip("/") + "/chat/completions", data=body, headers=headers)
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
-            return json.loads(r.read().decode())
+        try:
+            r = urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as e:
+            if stream and e.code in (400, 422) and "stream" in e.read().decode(errors="replace").lower():
+                self.no_stream.add(endpoint)       # this endpoint can't stream: plain calls from now on
+                self.log("llm_no_stream", endpoint=endpoint)
+                return self._post(endpoint, model, messages, max_tokens, role)
+            raise
+        with r:
+            if not stream or "text/event-stream" not in (r.headers.get("Content-Type") or ""):
+                return json.loads(r.read().decode())
+            return self._read_stream(r, role, model)
+
+    def _read_stream(self, r, role, model):
+        """Read a server-sent-events reply into the same shape as a plain reply, logging progress as it comes."""
+        parts, thinking, finish, usage = [], 0, None, {}
+        t0 = last = time.time()
+        for raw in r:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                ev = json.loads(data)
+            except ValueError:
+                continue
+            if ev.get("usage"):
+                usage = ev["usage"]
+            for ch in ev.get("choices") or []:
+                d = ch.get("delta") or {}
+                if d.get("content"):
+                    parts.append(d["content"])
+                thinking += len(d.get("reasoning_content") or d.get("reasoning") or "")
+                finish = ch.get("finish_reason") or finish
+            if time.time() - last >= self.progress_every:
+                last = time.time()
+                written = sum(len(p) for p in parts)
+                self.log("llm_writing", role=role, model=model, seconds=int(last - t0), chars=written,
+                         **({"thinking_chars": thinking} if thinking else {}),
+                         **({"chars_per_s": round(written / max(1, last - t0))} if written else {}))
+        return {"choices": [{"message": {"role": "assistant", "content": "".join(parts)}, "finish_reason": finish}],
+                "usage": usage}
 
     def _record(self, role, endpoint, model, usage, seconds):
         ep = self.endpoints[endpoint]
@@ -135,14 +183,20 @@ class LLM:
                 try:
                     self.active += 1
                     try:
-                        data = self._post(endpoint, model, messages, max_tokens)
+                        if attempt == 0:
+                            self.log("llm_start", role=role, model=model, endpoint=endpoint,
+                                     prompt_chars=len(system) + len(user))
+                        data = self._post(endpoint, model, messages, max_tokens, role)
                     finally:
                         self.active -= 1
                     choice = data["choices"][0]
                     self.last_finish = choice.get("finish_reason")
                     text = THINK_RE.sub("", choice["message"].get("content") or "").strip()
                     took = time.time() - t0
-                    self._record(role, endpoint, model, data.get("usage") or {}, took)
+                    usage = data.get("usage") or {}
+                    if not usage:   # streamed without a usage block: estimate, about 4 characters a token
+                        usage = {"prompt_tokens": (len(system) + len(user)) // 4, "completion_tokens": len(text) // 4}
+                    self._record(role, endpoint, model, usage, took)
                     self.log("llm", role=role, model=model, endpoint=endpoint, seconds=round(took, 1),
                              prompt_chars=len(system) + len(user), reply_chars=len(text))
                     self._transcript(role, model, system, messages[1]["content"], text, took)

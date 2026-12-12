@@ -153,6 +153,16 @@ class H(BaseHTTPRequestHandler):
         text = answer(msgs[0]["content"], msgs[1]["content"])
         out = json.dumps({"choices": [{"message": {"role": "assistant", "content": text}}],
                           "usage": {"prompt_tokens": len(msgs[1]["content"]) // 4, "completion_tokens": len(text) // 4}}).encode()
+        if body.get("stream"):   # server-sent events, in small pieces, like a real endpoint
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for i in range(0, len(text), 40):
+                self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": text[i:i + 40]}}]}).encode() + b"\n\n")
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}],
+                                                     "usage": json.loads(out)["usage"]}).encode() + b"\n\n")
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

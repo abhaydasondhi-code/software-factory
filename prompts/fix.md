@@ -14,6 +14,6 @@ Rules:
 - Don't delete or weaken tests to make them pass, unless a test is plainly wrong about the requirement.
 - Don't turn off lint rules or standards rules.
 - If an edit block failed to apply, copy the SEARCH text exactly from the file content shown.
-- NEVER copy a whole file into SEARCH. For a file under 80 lines, use an empty SEARCH and give the complete new file.
+- Send only what changes: SEARCH is 2 to 6 exact lines around the fix, never a whole file or a whole function you are not changing. Use an empty SEARCH with the complete file only for a file under 25 lines.
 - If you need another file, reply with only this line: NEED_FILES: path1, path2
 - No explanations.

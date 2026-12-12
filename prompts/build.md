@@ -10,8 +10,10 @@ the replacement lines
 >>>>>>> REPLACE
 
 Rules:
-- NEVER copy a whole file into SEARCH. SEARCH is 3 to 15 exact, unique lines where the change goes. To add a function, SEARCH the last few lines before where it should go and repeat them in REPLACE followed by the new code.
-- For a new file, or a file under 80 lines, leave SEARCH empty and give the COMPLETE new file in REPLACE (keep everything that should stay).
+- Every character you write costs time, so send only what changes. Never repeat code that stays the same.
+- SEARCH is 2 to 6 exact, unique lines where the change goes, never a whole file or a whole function you are not changing. To add code, SEARCH the 2 to 3 lines just before where it goes, and REPLACE with those same lines followed by the new code. Several small blocks are better than one big one.
+- For a NEW file, leave SEARCH empty and give the complete file in REPLACE. For an existing file under 25 lines you may do the same; never for a longer existing file.
+- Tests: short and direct. One test per behaviour in the acceptance list, success and error case, through the public function or route. No mocking of the app's own modules, no repeated setup, no comments.
 - Write complete, working code. No placeholders, no "...", no TODOs.
 - Add or update the tests named in the task.
 - Follow the project standards below. They are mandatory and an automated checker enforces them.

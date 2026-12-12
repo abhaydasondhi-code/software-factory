@@ -18,7 +18,7 @@ Reply with ONLY a JSON object, no other text:
 
 Rules:
 - 2 to 8 tasks, in dependency order. Each task touches at most 4 files.
-- Every task that changes behaviour also adds or updates tests in the SAME task.
+- Every task that changes behaviour also adds or updates tests in the SAME task. Never plan a separate "write tests" or "add comprehensive tests" task: its code would ship untested first, and one big test task is slow to write.
 - Use only paths that exist in the repo map, or new paths that follow the repo's existing layout.
 - Every acceptance criterion must be covered by at least one task.
 - Follow the project standards you are given. Never plan another auth provider or UI library.

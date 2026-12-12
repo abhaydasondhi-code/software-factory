@@ -40,6 +40,16 @@ UI_HINT = re.compile(r"\b(ui|page|screen|form|button|component|modal|table|dashb
 UI_FILE = re.compile(r"\.(jsx|tsx|vue|svelte)$")
 TEST_FILE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+\.test\.(t|j)sx?|[^/]+_test\.go|[^/]+Test\.java|[^/]+Test\.kt|[^/]+Tests?\.swift)$")
 ARTIFACT_DIRS = (".factory", "factory-logs", "factory-run")
+def first_problem(text):
+    """The most telling line of a failed check's output, for the live log: an error or assertion, else the last line."""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    for pat in (r"(Error|Exception|assert|FAIL|failed|not found|error:)",):
+        hits = [l for l in lines if re.search(pat, l) and not l.startswith(("File ", "Traceback", "----", "===="))]
+        if hits:
+            return hits[0][:200]
+    return lines[-1][:200] if lines else ""
+
+
 # Questions about internals that models ask despite being told not to: the factory decides these itself.
 TECH_QUESTION = re.compile(r"\b(ids?|uuids?|index|indexes|storage|stored|database|framework|endpoints?|api|json|"
                            r"file|files|module|css|styling|library|libraries|in[- ]memory|persist\w*)\b", re.I)
@@ -49,7 +59,7 @@ STAGE_NOW = {"browser": "Tester is clicking through the app in a real browser", 
              "acceptance": "Tester is writing independent acceptance tests", "review": "Reviewer is checking every criterion",
              "watch": "Finished; watching GitHub issues for new stories"}
 GITHUB = re.compile(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$")
-SMALL_FILE_HINT = "For a file under 80 lines, use an empty SEARCH and give the complete new file."
+SMALL_FILE_HINT = "Send only what changes: a short SEARCH (2-6 lines) per change; an empty SEARCH with the complete file only for a new file or one under 25 lines."
 
 
 def now():
@@ -156,7 +166,7 @@ class Factory:
         rec = {"t": dt.datetime.now().isoformat(timespec="seconds"), "event": event, **kw}
         with open(os.path.join(self.fdir, "log.jsonl"), "a") as f:
             f.write(json.dumps(rec) + "\n")
-        short = " ".join("%s=%s" % (k, str(v)[:80]) for k, v in kw.items())
+        short = " ".join("%s=%s" % (k, str(v)[:200]) for k, v in kw.items())
         print("[%s] %-16s %s" % (now(), event, short), flush=True)
 
     def save(self):
@@ -771,7 +781,7 @@ class Factory:
             if not blocks:
                 if self.llm.last_finish == "length" or ("SEARCH" in reply and "REPLACE" not in reply):
                     feedback = ("Your reply was CUT OFF before >>>>>>> REPLACE because it was too long. Never copy whole "
-                                "files into SEARCH; use a short SEARCH (3-15 lines). " + SMALL_FILE_HINT)
+                                "files into SEARCH; " + SMALL_FILE_HINT)
                 else:
                     feedback = "Your reply had no valid edit blocks. Use the exact FILE/SEARCH/REPLACE format."
                 self.log("no_edits", id=t["id"], attempt=t["attempts"])
@@ -782,7 +792,8 @@ class Factory:
             touched.update(changed)
             read_set = list(dict.fromkeys(read_set + changed))
             ok, feedback = self.verify(sorted(touched), errs)
-            self.log("task_check", id=t["id"], attempt=t["attempts"], ok=ok, changed=len(changed), apply_errors=len(errs))
+            self.log("task_check", id=t["id"], attempt=t["attempts"], ok=ok, changed=len(changed), apply_errors=len(errs),
+                     **({} if ok else {"why": first_problem(feedback)}))
             if ok:
                 self.commit_task(t, touched)
                 return
