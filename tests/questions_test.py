@@ -131,6 +131,15 @@ def main():
         f.analyze()
         check("narrow check asked when the analyst had no questions", seen == ["acceptance_criteria", "questions"])
         check("internals and low-impact questions never asked", not f.state.get("decisions") and time.time() - t0 < 2)
+        from factory import questions as QS
+        old = tempfile.mkdtemp()
+        os.makedirs(os.path.join(old, ".factory"))
+        QS.post(old, [{"id": "Q1", "question": "Old?", "options": ["A", "B"], "default": "A"}], 60)
+        QS.answer(old, "Q1", "B")
+        QS.close(old)
+        QS.post(old, [{"id": "Q1", "question": "New?", "options": ["C", "D"], "default": "C"}], 60)
+        check("a new round of questions never reuses an earlier run's answer", not QS.answers(old))
+        shutil.rmtree(old, ignore_errors=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("\n%d failed" % len(fails) if fails else "\nall passed")

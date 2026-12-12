@@ -58,7 +58,11 @@ def answer(repo, qid, text):
 
 
 def post(repo, questions, timeout_s):
-    qpath, _ = _paths(repo)
+    qpath, apath = _paths(repo)
+    try:
+        os.remove(apath)   # answers belong to the questions they answered: a new round (or a re-run) starts with none
+    except FileNotFoundError:
+        pass
     _write(qpath, {"open": True, "asked_at": time.strftime("%H:%M:%S"), "timeout_s": timeout_s,
                    "deadline": time.time() + timeout_s, "questions": questions})
 
