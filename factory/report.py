@@ -64,7 +64,7 @@ STUCK_EVENTS = {"readme_failed": "README update failed",
                 "llm_retry": "model call retried", "llm_fallback": "switched to a fallback model", "llm_outage": "waited out a model outage",
                 "json_repair": "asked a model to repair broken JSON", "need_files": "coder asked to see more files",
                 "reverted": "task rolled back", "push_failed": "push failed (retried later)", "replan_failed": "re-plan failed",
-                "github_error": "GitHub API error", "acceptance_skipped": "acceptance tests skipped", "browser_skipped": "browser check skipped", "browser_app_failed": "the app did not start for the browser check", "time_up": "ran out of time"}
+                "github_error": "GitHub API error", "acceptance_skipped": "acceptance tests skipped", "browser_skipped": "browser check skipped", "browser_app_failed": "the app did not start for the browser check", "port_clash": "another program uses the app's port", "time_up": "ran out of time"}
 
 
 def _events(f):
@@ -169,6 +169,8 @@ def write_report(f):
     if br:
         L.append("\n**In a real browser** (the app started with `%s`%s): %s" % (br.get("command"), " at %s" % br["url"] if br.get("url") else "",
                                                                           br.get("result", "")))
+        for c in br.get("port_clashes") or []:
+            L.append("\n> **Warning:** %s. Stop that program or move the app's port; flows may fail for this reason alone." % c)
         bad_pages = ["`%s`: %s" % (pg["path"], "; ".join(pg["errors"][:2]) or pg.get("error")) for pg in br.get("pages", [])
                      if pg.get("errors") or pg.get("error")]
         if br.get("pages"):

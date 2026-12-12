@@ -607,17 +607,19 @@ class Factory:
                 return d
         return os.path.join(self.repo, "node_modules", *pkg)
 
-    def sunset_agent_rules(self, budget=8000):
-        """The rules for agents that ship inside the installed Sunset package (agents/llms.txt), read before any screen is written."""
-        base = os.path.join(self.sunset_dir(), "agents")
-        for name in ("llms.txt", "llms-full.txt"):
-            path = os.path.join(base, name)
+    def sunset_agent_rules(self, budget=14000):
+        """The rules for agents that ship inside the installed Sunset package, read before any screen is written.
+        Where they live has moved between versions: llms.txt at the package root (0.18), agents/llms.txt (older),
+        agents/rules.md. The first one found is used."""
+        root = self.sunset_dir()
+        for rel in ("llms.txt", "agents/llms.txt", "agents/rules.md", "llms-full.txt", "agents/llms-full.txt"):
+            path = os.path.join(root, rel)
             if os.path.isfile(path):
                 with open(path, errors="replace") as f:
                     body = f.read()
                 if len(body) > budget:
-                    body = body[:budget] + "\n...[trimmed; full text in node_modules/%s/agents/%s]" % (self.org()["SUNSET_PKG"], name)
-                return "--- SUNSET RULES FOR AGENTS (from the installed package, agents/%s; these override anything else about UI) ---\n%s" % (name, body)
+                    body = body[:budget] + "\n...[trimmed; full text in node_modules/%s/%s]" % (self.org()["SUNSET_PKG"], rel)
+                return "--- SUNSET RULES FOR AGENTS (from the installed package, %s; these override anything else about UI) ---\n%s" % (rel, body)
         return ""
 
     def sunset_component_docs(self, text, files, budget=12000):
@@ -1097,7 +1099,13 @@ class Factory:
         log_path = os.path.join(self.fdir, "app.log")
         for attempt in (1, 2):
             try:
-                return web_check.start_app(self.repo, app, log_path)
+                p, url = web_check.start_app(self.repo, app, log_path)
+                clashes = web_check.port_clashes(p, log_path)
+                if clashes:   # not the app's fault, but it breaks the app: say so where people look
+                    br["port_clashes"] = clashes
+                    for c in clashes:
+                        self.log("port_clash", detail=c)
+                return p, url
             except RuntimeError as e:
                 br["result"] = "the app did not start: %s" % str(e)[:300]
                 self.log("browser_app_failed", attempt=attempt, error=str(e)[:200])

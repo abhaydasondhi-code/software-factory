@@ -121,6 +121,36 @@ def start_app(repo, app, log_path, wait_s=150):
                         else "no web page answered within %ds" % wait_s) + " (`%s`).\n%s" % (cmd, tail))
 
 
+def port_clashes(p, log_path, settle_s=6):
+    """Ports the app printed that another program on this machine also listens on.
+    Both can bind (127.0.0.1 and *), so nothing fails; requests to localhost then reach the wrong program
+    and the app breaks with odd errors. Returns ["port 3001 is also used by next-server (pid 67468)", ...]."""
+    time.sleep(settle_s)   # an API often starts a moment after the web page
+    try:
+        out = ANSI_RE.sub("", open(log_path, errors="replace").read())
+        own = os.getpgid(p.pid)
+    except (OSError, ProcessLookupError):
+        return []
+    ports = sorted({int(m) for m in re.findall(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})", out)})
+    found = []
+    for port in ports:
+        try:
+            pids = subprocess.run(["lsof", "-nP", "-t", "-iTCP:%d" % port, "-sTCP:LISTEN"], capture_output=True, text=True,
+                                  timeout=10).stdout.split()
+        except (OSError, subprocess.TimeoutExpired):
+            return found
+        for pid in sorted(set(pids)):
+            try:
+                if os.getpgid(int(pid)) == own:
+                    continue
+                name = subprocess.run(["ps", "-o", "comm=", "-p", pid], capture_output=True, text=True, timeout=5).stdout.strip()
+            except (OSError, ProcessLookupError, ValueError, subprocess.TimeoutExpired):
+                continue
+            found.append("port %d is also used by %s (pid %s), so requests to localhost:%d may reach it instead of this app"
+                         % (port, os.path.basename(name) or "another program", pid, port))
+    return found
+
+
 def _answers(url):
     try:
         with urllib.request.urlopen(url, timeout=3):
