@@ -4,6 +4,8 @@ import os
 import shutil
 import subprocess
 
+from .redact import project_env
+
 IGNORE_DIRS = {".git", ".factory", "node_modules", "dist", "build", "target", ".next", ".venv", "venv",
                "__pycache__", ".gradle", ".idea", "coverage", ".turbo", "out", "vendor", ".pytest_cache"}
 TEXT_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".go", ".rb", ".cs", ".php", ".rs",
@@ -14,7 +16,7 @@ TEXT_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".go", ".rb", "
 def sh(cmd, cwd, timeout=900):
     """Run a shell command; return (exit_code, combined_output)."""
     try:
-        p = subprocess.run(cmd, cwd=cwd, shell=True, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, cwd=cwd, shell=True, capture_output=True, text=True, timeout=timeout, env=project_env())
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired as e:
         return 124, "TIMEOUT after %ss\n%s" % (timeout, (e.stdout or "") if isinstance(e.stdout, str) else "")

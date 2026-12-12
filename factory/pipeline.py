@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import edits, questions as Q, repo as R, standards, web_check
+from . import edits, questions as Q, redact, repo as R, standards, web_check
 from .floor import Floor, test_counts
 from .llm import LLM, LLMError, extract_json
 from .report import write_report
@@ -121,6 +121,7 @@ class Factory:
         if resume:
             self.llm.usage_by_model.update(self.state.get("llm_usage_by_model") or {})
         self.git_token = (os.environ.get("FACTORY_GIT_TOKEN") or cfg.get("git_token") or "").strip()
+        redact.add(self.git_token, os.environ.get("FACTORY_FLOOR_TOKEN"), (cfg.get("floor") or {}).get("token"))
         self.status = "working"
         self.issues_checked = 0.0
         self.floor = Floor(cfg, self.floor_snapshot, self.log)
@@ -163,10 +164,11 @@ class Factory:
 
     # ------------------------------------------------------------------ bookkeeping
     def log(self, event, **kw):
+        kw = {k: redact.scrub(v) if isinstance(v, str) else v for k, v in kw.items()}
         rec = {"t": dt.datetime.now().isoformat(timespec="seconds"), "event": event, **kw}
         with open(os.path.join(self.fdir, "log.jsonl"), "a") as f:
             f.write(json.dumps(rec) + "\n")
-        short = " ".join("%s=%s" % (k, str(v)[:200]) for k, v in kw.items())
+        short = redact.scrub(" ".join("%s=%s" % (k, str(v)[:200]) for k, v in kw.items()))
         print("[%s] %-16s %s" % (now(), event, short), flush=True)
 
     def save(self):
@@ -1316,6 +1318,17 @@ class Factory:
             d = os.path.join(self.fdir, sub)
             if os.path.isdir(d):
                 shutil.copytree(d, os.path.join(art, sub), dirs_exist_ok=True)
+        for f in [os.path.join(self.repo, "FACTORY.md")] + glob.glob(os.path.join(art, "**", "*"), recursive=True):
+            if os.path.isfile(f) and not f.endswith(".png"):   # last guard before publishing: no secret leaves the machine
+                try:
+                    with open(f, encoding="utf-8") as fh:
+                        text = fh.read()
+                    clean = redact.scrub(text)
+                    if clean != text:
+                        with open(f, "w", encoding="utf-8") as fh:
+                            fh.write(clean)
+                except (OSError, UnicodeDecodeError):
+                    pass
         R.git(self.repo, "add", "-f", "FACTORY.md", "factory-logs")
         R.git(self.repo, "commit", "-q", "-m", "factory: FACTORY.md and agent logs")
         self.log("report", path="FACTORY.md")

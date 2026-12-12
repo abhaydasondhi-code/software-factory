@@ -15,6 +15,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from .redact import project_env
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRIVER_DIR = os.path.join(HERE, "browser")
@@ -83,7 +84,7 @@ def start_app(repo, app, log_path, wait_s=150):
     """Start the app in its own process group. Returns (process, url); raises RuntimeError with the log's tail."""
     port = free_port()
     cmd = app["command"].replace("{port}", str(port))
-    env = dict(os.environ, PORT=os.environ.get("PORT") or str(port), BROWSER="none", CI="1", FORCE_COLOR="0")
+    env = project_env(PORT=os.environ.get("PORT") or str(port), BROWSER="none", CI="1", FORCE_COLOR="0")
     log = open(log_path, "w")
     p = subprocess.Popen(cmd, shell=True, cwd=repo, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     fixed = (app.get("url") or "").replace("{port}", str(port)) or None

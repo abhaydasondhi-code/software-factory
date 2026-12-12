@@ -11,6 +11,8 @@ import time
 import urllib.error
 import urllib.request
 
+from . import redact
+
 USER_AGENT = "software-factory/1.0"
 
 THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
@@ -40,6 +42,8 @@ class LLM:
         for name, ep in (cfg.get("endpoints") or {}).items():
             if ep.get("base_url"):
                 self.endpoints[name] = dict(ep)
+        for ep in self.endpoints.values():
+            redact.add(ep.get("api_key"))
         self.models = cfg["models"]
         self.temperature = cfg.get("temperature", 0.2)
         self.max_tokens = cfg.get("max_tokens", 4096)
@@ -164,7 +168,8 @@ class LLM:
             n = len([f for f in os.listdir(self.transcript_dir) if f.endswith(".md")]) + 1
             with open(os.path.join(self.transcript_dir, "%04d-%s.md" % (n, role)), "w") as f:
                 f.write("# Call %d · role %s · model %s · %s · %.1fs\n\n## System prompt\n\n%s\n\n## User prompt\n\n%s\n\n## Reply\n\n%s\n"
-                        % (n, role, model, time.strftime("%Y-%m-%d %H:%M:%S"), took, system, user, reply or "(empty)"))
+                        % (n, role, model, time.strftime("%Y-%m-%d %H:%M:%S"), took, redact.scrub(system), redact.scrub(user),
+                           redact.scrub(reply) or "(empty)"))
         except OSError:
             pass
 

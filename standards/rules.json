@@ -444,6 +444,94 @@
       "pattern": "<Button\\b[^>]*\\b(variant=[\"'](primary|danger|outline|solid|text|tertiary)[\"']|size=[\"'](sm|md|lg|xl|icon)[\"'])",
       "message": "That Button variant/size doesn't exist in Sunset.",
       "fix": "variant: default|secondary|primary-outline|ghost|destructive|outline-destructive|link|link-muted|link-destructive; size: xsmall|small|compact|medium|comfortable|large; icon-only: square + aria-label."
+    },
+    {
+      "id": "SEC-004-no-eval",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.py",
+        "*.mjs",
+        "*.cjs"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "tests/**",
+        "test_*.py"
+      ],
+      "pattern": "(?<![\\w.])(eval|exec)\\s*\\(|new\\s+Function\\s*\\(",
+      "message": "eval, exec and new Function run text as code: one crafted input runs anything.",
+      "fix": "Parse the input instead (JSON.parse, json.loads, a lookup table of allowed actions)."
+    },
+    {
+      "id": "SEC-005-no-raw-html-from-data",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.jsx",
+        "*.ts",
+        "*.tsx",
+        "*.html",
+        "*.mjs"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "tests/**"
+      ],
+      "pattern": "dangerouslySetInnerHTML|(innerHTML|outerHTML)\\s*\\+?=\\s*`[^`]*\\$\\{(?![^}]*\\b(esc|escape|escapeHtml|sanitize)\\w*\\()",
+      "message": "Putting data into innerHTML lets a user's text (a name, a title) run as script in everyone's browser (XSS).",
+      "fix": "Set textContent / build elements with createElement, or pass every value through an escape function such as escapeHtml(value)."
+    },
+    {
+      "id": "SEC-006-no-sql-by-string",
+      "kind": "forbid",
+      "level": "error",
+      "files": [
+        "*.js",
+        "*.ts",
+        "*.py",
+        "*.java",
+        "*.kt",
+        "*.go",
+        "*.mjs"
+      ],
+      "exclude": [
+        "*.test.*",
+        "*.spec.*",
+        "tests/**",
+        "test_*.py",
+        "**/migrations/**"
+      ],
+      "pattern": "(execute|query|raw|executemany)\\s*\\(\\s*(f[\"']|[\"'`][^\"'`]*(SELECT|INSERT|UPDATE|DELETE)[^\"'`]*[\"'`]\\s*(\\+|%\\s)|`[^`]*(SELECT|INSERT|UPDATE|DELETE)[^`]*\\$\\{)",
+      "message": "SQL built from strings lets input rewrite the query (SQL injection).",
+      "fix": "Use placeholders and pass values separately: execute(\"SELECT * FROM t WHERE id = ?\", (id,)) or query(sql, [id])."
+    },
+    {
+      "id": "SEC-007-no-shell-with-input",
+      "kind": "forbid",
+      "level": "warn",
+      "files": [
+        "*.py",
+        "*.js",
+        "*.ts",
+        "*.mjs"
+      ],
+      "exclude": [
+        "*.test.*",
+        "tests/**",
+        "test_*.py",
+        "scripts/**"
+      ],
+      "pattern": "shell\\s*=\\s*True|os\\.system\\s*\\(|child_process\\.exec\\s*\\(|\\bexecSync\\s*\\(",
+      "message": "Running a shell command string with input in it lets the input run other commands.",
+      "fix": "Pass the program and its arguments as a list (subprocess.run([...]), execFile/spawn) and never build the command from input."
     }
   ]
 }

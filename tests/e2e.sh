@@ -79,6 +79,7 @@ check "question asked, nobody answered: factory decided" "grep -q 'Asked Q1' FAC
 check "answers added to the requirement" "grep -q 'Answers to the factory' .factory/state.json"
 check "floor: waiting_on_human while asking" "grep -q 'waiting_on_human' $WORK/floor.jsonl"
 check "questions: answer, timeout, re-analysis" "python3 $HERE/tests/questions_test.py > $WORK/questions.log 2>&1 || { cat $WORK/questions.log; false; }"
+check "security: no secrets to project code or logs" "python3 $HERE/tests/security_test.py > $WORK/security.log 2>&1 || { cat $WORK/security.log; false; }"
 check "floor: stages sent"        "grep -q '\"type\": \"pipeline\"' $WORK/floor.jsonl"
 check "floor: heartbeats sent"    "[ \$(grep -c '\"type\": \"heartbeat\"' $WORK/floor.jsonl) -ge 3 ]"
 check "floor: done sent"          "grep -q '\"type\": \"done\"' $WORK/floor.jsonl"
