@@ -26,6 +26,10 @@ class LLMError(Exception):
 ROLE_FALLBACK = {"plan": "analyze", "fix": "build", "test": "review"}
 
 
+class CallTimeout(Exception):
+    """A model call ran past its time limit. Treated like any other failed attempt: retry, fall back, or give up."""
+
+
 class LLM:
     """config["llm"]:
         base_url, api_key            the default endpoint
@@ -51,6 +55,8 @@ class LLM:
         self.stream = cfg.get("stream", True)   # stream replies, so the live log shows progress during long calls
         self.no_stream = set()                  # endpoints that refused streaming: use plain calls there
         self.progress_every = cfg.get("progress_every_s", 15)
+        self.call_max_s = cfg.get("call_max_s", 900)   # one call never takes longer than this, whatever the server does
+        self.deadline = None                            # epoch seconds: the run's end; no call runs past it
         self.retries = cfg.get("retries", 4)
         self.extra_headers = cfg.get("headers", {})
         self.log = log
@@ -79,7 +85,16 @@ class LLM:
         roles = ["analyze", "plan", "build", "fix", "test", "review"]
         return {r: [(ep, self.endpoints[ep].get("kind", "free"), m) for ep, m in self._models_for(r)] for r in roles}
 
-    def _post(self, endpoint, model, messages, max_tokens, role=""):
+    def _call_until(self):
+        until = time.time() + self.call_max_s
+        if self.deadline:
+            until = min(until, self.deadline)
+        return until
+
+    def _post(self, endpoint, model, messages, max_tokens, role="", until=None):
+        until = until or self._call_until()
+        if time.time() >= until:
+            raise CallTimeout("no time left for this call")
         ep = self.endpoints[endpoint]
         stream = self.stream and endpoint not in self.no_stream
         payload = {"model": model, "messages": messages, "temperature": self.temperature, "max_tokens": max_tokens, "stream": stream}
@@ -92,23 +107,34 @@ class LLM:
             headers["Authorization"] = "Bearer " + ep["api_key"]
         req = urllib.request.Request(ep["base_url"].rstrip("/") + "/chat/completions", data=body, headers=headers)
         try:
-            r = urllib.request.urlopen(req, timeout=self.timeout)
+            r = urllib.request.urlopen(req, timeout=max(5, min(self.timeout, until - time.time())))
         except urllib.error.HTTPError as e:
             if stream and e.code in (400, 422) and "stream" in e.read().decode(errors="replace").lower():
                 self.no_stream.add(endpoint)       # this endpoint can't stream: plain calls from now on
                 self.log("llm_no_stream", endpoint=endpoint)
-                return self._post(endpoint, model, messages, max_tokens, role)
+                return self._post(endpoint, model, messages, max_tokens, role, until)
             raise
         with r:
             if not stream or "text/event-stream" not in (r.headers.get("Content-Type") or ""):
-                return json.loads(r.read().decode())
-            return self._read_stream(r, role, model)
+                body = b""
+                while True:        # read in pieces, so a server that trickles bytes forever can't hold the run
+                    chunk = r.read1(65536)   # whatever has arrived: read() would wait for all 64 KB
+                    if not chunk:
+                        break
+                    body += chunk
+                    if time.time() > until:
+                        raise CallTimeout("the model call took longer than %ds" % self.call_max_s)
+                return json.loads(body.decode())
+            return self._read_stream(r, role, model, until)
 
-    def _read_stream(self, r, role, model):
+    def _read_stream(self, r, role, model, until):
         """Read a server-sent-events reply into the same shape as a plain reply, logging progress as it comes."""
         parts, thinking, finish, usage = [], 0, None, {}
         t0 = last = time.time()
         for raw in r:
+            if time.time() > until:
+                raise CallTimeout("the model call took longer than %ds (%d chars written)"
+                                  % (self.call_max_s, sum(len(p) for p in parts)))
             line = raw.decode("utf-8", errors="replace").strip()
             if not line.startswith("data:"):
                 continue
@@ -184,6 +210,8 @@ class LLM:
         last_err = None
         for endpoint, model in self._models_for(role):
             for attempt in range(self.retries):
+                if self.deadline and time.time() >= self.deadline - 5:
+                    raise LLMError("the run's time limit is up (%s)" % (last_err or "no reply yet"))
                 t0 = time.time()
                 try:
                     self.active += 1
@@ -220,6 +248,8 @@ class LLM:
                 except Exception as e:  # timeouts, connection resets, bad JSON, empty reply
                     last_err = repr(e)
                 wait = min(60, 2 ** attempt * 3)
+                if self.deadline:   # never sleep past the run's end
+                    wait = max(0, min(wait, self.deadline - time.time()))
                 self.log("llm_retry", role=role, model=model, attempt=attempt + 1, error=last_err, wait=wait)
                 time.sleep(wait)
             self.log("llm_fallback", role=role, from_model=model, error=last_err)

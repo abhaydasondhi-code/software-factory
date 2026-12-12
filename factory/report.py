@@ -56,10 +56,12 @@ STAGE_TEXT = [
     ("acceptance", "A separate tester writes tests from the requirement (not from the code) and runs them; failures become a fix task."),
     ("browser", "The factory starts the app and the tester clicks through it in a real browser like a person, taking screenshots; "
                 "failing flows and page errors become a fix task, then the flows run again."),
-    ("review", "A final reviewer checks the whole change against every criterion; serious findings get one round of fixes."),
+    ("review", "A final reviewer checks the whole change against every criterion; serious findings get one round of fixes. "
+               "Then a writer documents the new feature in the README (edits only, committed like the code)."),
     ("watch", "Waits for new stories (GitHub issues or change-request files); each is re-planned, built, tested and reviewed."),
 ]
-STUCK_EVENTS = {"llm_retry": "model call retried", "llm_fallback": "switched to a fallback model", "llm_outage": "waited out a model outage",
+STUCK_EVENTS = {"readme_failed": "README update failed",
+                "llm_retry": "model call retried", "llm_fallback": "switched to a fallback model", "llm_outage": "waited out a model outage",
                 "json_repair": "asked a model to repair broken JSON", "need_files": "coder asked to see more files",
                 "reverted": "task rolled back", "push_failed": "push failed (retried later)", "replan_failed": "re-plan failed",
                 "github_error": "GitHub API error", "acceptance_skipped": "acceptance tests skipped", "browser_skipped": "browser check skipped", "browser_app_failed": "the app did not start for the browser check", "time_up": "ran out of time"}
@@ -137,6 +139,11 @@ def write_report(f):
         L.append("\n**CR%d** received %s from %s%s\n" % (cr["n"], cr["received"], src, " (closed when done)" if cr.get("issue_closed") else ""))
         L.append("> " + cr["text"][:800].replace("\n", "\n> "))
         L.append("\n- Impact: %s\n- Tasks added: %s\n- Tasks dropped: %s" % (cr["impact"], ", ".join(cr["added"]) or "-", ", ".join(cr["dropped"]) or "-"))
+
+    rd = s.get("readme") or {}
+    if rd:
+        L.append("\n**README:** %s" % ("updated to document the feature (commit `factory: README: document the new feature`)"
+                                        if rd.get("updated") else "not updated: %s" % (rd.get("note") or "nothing to commit")))
 
     # ---- 3. how it tested its own work
     L.append("\n## 3. How it tested its own work\n")

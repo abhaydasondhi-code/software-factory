@@ -127,7 +127,19 @@ REVIEW = {"criteria": [{"id": "AC1", "status": "met", "evidence": "calc.subtract
           "issues": [], "verdict": "All criteria met; tests pass."}
 
 
+def readme_edit(user):
+    """The writer: append a section after the README's last lines, as a real model would."""
+    cur = user.split("CURRENT README.md:\n", 1)[1]
+    section = "\n## Subtract and Potato config\n\n- `calc.subtract(a, b)` returns a - b.\n- `potato_config()` reads POTATO_* settings from the environment.\n"
+    if cur.startswith("(empty"):
+        return "FILE: README.md\n<<<<<<< SEARCH\n=======\n# calc\n%s>>>>>>> REPLACE\n" % section
+    tail = "\n".join(cur.rstrip("\n").split("\n")[-2:])
+    return "FILE: README.md\n<<<<<<< SEARCH\n%s\n=======\n%s\n%s>>>>>>> REPLACE\n" % (tail, tail, section)
+
+
 def answer(system, user):
+    if "TECH WRITER" in system:
+        return readme_edit(user)
     if "ANALYST" in system:
         return "```json\n%s\n```" % json.dumps(ANALYSIS)
     if "CHANGE REQUEST arrived" in system:

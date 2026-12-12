@@ -118,6 +118,8 @@ class Factory:
         self._rules = None
         self.watch_until = parse_clock(cfg.get("watch_until"), self.start)
         self.hard_stop = parse_clock(cfg.get("hard_stop"), self.start)
+        if self.hard_stop:   # model calls stop at the run's end, with 60 s left to write the report and push
+            self.llm.deadline = self.hard_stop.timestamp() - 60
         if resume:
             self.llm.usage_by_model.update(self.state.get("llm_usage_by_model") or {})
         self.git_token = (os.environ.get("FACTORY_GIT_TOKEN") or cfg.get("git_token") or "").strip()
@@ -1222,6 +1224,54 @@ class Factory:
         self.state["phase"] = "review"
         self.save()
         self.review()
+        self.update_readme()
+
+    def update_readme(self):
+        """Hand-in asks for the README, updated: document what this round built. One call, edit blocks only."""
+        if not self.cfg.get("readme_update", True):
+            return
+        if self.time_left() < 240:
+            self.log("readme_skipped", reason="not enough time left")
+            return
+        done = [t for t in self.state["tasks"] if t["status"] == "done"]
+        if not done:
+            return
+        self.set_stage("review")
+        _, stat = R.git(self.repo, "diff", "--stat", self.state["base_commit"], "HEAD", "--", ".", ":(exclude).factory",
+                        ":(exclude)factory-logs", ":(exclude)FACTORY.md")
+        _, diff = R.git(self.repo, "diff", self.state["base_commit"], "HEAD", "--", ".", ":(exclude).factory",
+                        ":(exclude)factory-logs", ":(exclude)FACTORY.md", ":(exclude)README.md", ":(exclude)*.lock",
+                        ":(exclude)*lock.yaml", ":(exclude)package-lock.json")
+        path = next((f for f in ("README.md", "readme.md", "Readme.md") if os.path.isfile(os.path.join(self.repo, f))), "README.md")
+        current = open(os.path.join(self.repo, path), errors="replace").read() if os.path.isfile(os.path.join(self.repo, path)) else ""
+        user = ("REQUIREMENT:\n%s\n\nACCEPTANCE CRITERIA:\n%s\n\nTASKS DONE:\n%s\n\nFILES CHANGED:\n%s\n\nCHANGE (trimmed):\n%s"
+                "\n\nCURRENT README.md:\n%s"
+                % (self.state["requirement"][:4000], "\n".join(self.state["analysis"]["acceptance_criteria"]),
+                   "\n".join("- %s: %s" % (t["id"], t["title"]) for t in done), stat[-3000:], R.tail(diff, 12000),
+                   current[:12000] or "(empty: there is no README yet)"))
+        feedback = ""
+        for attempt in (1, 2):
+            try:
+                reply = self.chat("review", prompt("readme"), user + feedback)
+            except LLMError as e:
+                self.log("readme_failed", error=str(e)[:150])
+                return
+            blocks = [(path, s, r) for p, s, r in edits.parse(reply)[0] if p.lower() == "readme.md"]
+            if not blocks:
+                feedback = "\n\nYour reply had no edit blocks for README.md. Reply with edit blocks only."
+                continue
+            changed, errs = edits.apply(self.repo, blocks)
+            if errs and not changed:
+                feedback = "\n\nThese edits did not apply:\n%s\nCopy SEARCH lines exactly from CURRENT README.md." % "\n".join(errs)
+                continue
+            R.git(self.repo, "add", "--", path)
+            code, _ = R.git(self.repo, "commit", "-q", "-m", "factory: README: document the new feature")
+            self.state["readme"] = {"updated": code == 0, "attempt": attempt, "errors": errs[:3]}
+            self.log("readme_updated", ok=code == 0, blocks=len(blocks), apply_errors=len(errs))
+            self.save()
+            return
+        self.state["readme"] = {"updated": False, "note": "the writer's edits did not apply"}
+        self.log("readme_failed", error="no usable edit blocks")
 
     def wrap_up(self):
         """End of a round: check main from a fresh clone, commit the report, push, update the issues, say done."""
