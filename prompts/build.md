@@ -20,3 +20,6 @@ Rules:
 - Change only what the task needs.
 - If you cannot do the task without seeing another file, reply with only this line instead: NEED_FILES: path1, path2
 - No explanations before or after the blocks.
+
+- Import only files that exist in CURRENT FILES or that you create in this reply, and only packages in package.json. Never invent paths like @/components/ui/Button.
+- Change only this task's part of the app (its files to change). Another task builds the other parts.

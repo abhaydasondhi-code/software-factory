@@ -722,6 +722,21 @@ class Factory:
             self.run_task(pending[0])
             self.save()
 
+    def in_scope(self, t, blocks):
+        """In a monorepo, keep a task to its own app: edits to another app (apps/web from an apps/api task) are dropped.
+        A broken change there would fail the whole build and take a correct change down with it."""
+        def area(p):
+            parts = p.strip("/").split("/")
+            return "/".join(parts[:2]) if len(parts) > 2 and parts[0] in ("apps", "packages", "services") else None
+        scope = {area(f) for f in t.get("files_to_change") or []} - {None}
+        if not scope:
+            return blocks
+        keep = [b for b in blocks if area(b[0]) is None or area(b[0]) in scope]
+        out = sorted({b[0] for b in blocks if area(b[0]) is not None and area(b[0]) not in scope})
+        if out:
+            self.log("out_of_scope", id=t["id"], files=",".join(out)[:200], scope=",".join(sorted(scope)))
+        return keep
+
     def run_task(self, t):
         t["status"], t["started"] = "in_progress", now()
         self.log("task_start", id=t["id"], title=t["title"])
@@ -794,6 +809,7 @@ class Factory:
                 system = prompt("fix")
                 continue
 
+            blocks = self.in_scope(t, blocks)
             changed, errs = edits.apply(self.repo, blocks)
             touched.update(changed)
             read_set = list(dict.fromkeys(read_set + changed))

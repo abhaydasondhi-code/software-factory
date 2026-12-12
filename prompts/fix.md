@@ -17,3 +17,6 @@ Rules:
 - Send only what changes: SEARCH is 2 to 6 exact lines around the fix, never a whole file or a whole function you are not changing. Use an empty SEARCH with the complete file only for a file under 25 lines.
 - If you need another file, reply with only this line: NEED_FILES: path1, path2
 - No explanations.
+
+- Import only files that exist in CURRENT FILES or that you create in this reply, and only packages in package.json. Never invent paths like @/components/ui/Button.
+- Change only this task's part of the app (its files to change). Another task builds the other parts.

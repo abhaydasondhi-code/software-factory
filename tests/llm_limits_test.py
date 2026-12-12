@@ -30,6 +30,8 @@ class Provider(BaseHTTPRequestHandler):
             return self.reply(413, {"error": {"message": "Request too large for model `big` on tokens per minute (TPM): Limit 8000, Requested 9500"}})
         if model == "tpm":       # the same, reported as a 429
             return self.reply(429, {"error": {"message": "Rate limit reached on tokens per minute (TPM): Limit 8000, Requested 12000. Please try again in 30s."}})
+        if model == "broke":     # a paid key whose credit is used up
+            return self.reply(402, {"error": {"message": "Insufficient credits. Add more using https://openrouter.ai/settings/credits"}})
         if model == "daily":     # OpenRouter's free tier, used up for today
             return self.reply(429, {"error": {"message": "Rate limit exceeded: free-models-per-day."}})
         if model == "busy" and sum(1 for m, _ in calls if m == "busy") == 1:
@@ -61,7 +63,7 @@ def ask(models):
     return c.chat("build", "s", "u"), time.time() - t0
 
 
-for first, why in (("big", "413 too large"), ("tpm", "429 with Requested > Limit"), ("daily", "daily quota used up")):
+for first, why in (("big", "413 too large"), ("tpm", "429 with Requested > Limit"), ("daily", "daily quota used up"), ("broke", "402 credit used up")):
     out, took = ask([first, "good"])
     check("%s -> fallback at once (%.1fs, %d call(s) to it)" % (why, took, sum(1 for m, _ in calls if m == first)),
           out == "ok from good" and took < 2 and sum(1 for m, _ in calls if m == first) == 1)

@@ -23,8 +23,8 @@
       "signup": "https://console.groq.com/keys"
     },
     "openrouter": {
-      "label": "OpenRouter (free models)",
-      "tier": "free",
+      "label": "OpenRouter",
+      "tier": "paid",
       "base_url": "https://openrouter.ai/api/v1",
       "needs_key": true,
       "signup": "https://openrouter.ai/keys"
@@ -36,6 +36,38 @@
       "label": "Qwen3 Coder Next (event)",
       "quality": 4,
       "note": "the organisers' shared coding model: free 10am-7pm, 131k context, about 12-15 tokens a second, so keep one agent at a time"
+    },
+    {
+      "id": "openrouter::meta/muse-ember",
+      "label": "Muse Ember (OpenRouter)",
+      "quality": 4,
+      "price_in": 0.1,
+      "price_out": 0.5,
+      "note": "fast general model"
+    },
+    {
+      "id": "openrouter::qwen/qwen4-35b-a3b",
+      "label": "Qwen4 35B A3B (OpenRouter)",
+      "quality": 3,
+      "price_in": 0.06,
+      "price_out": 0.36,
+      "note": "cheapest"
+    },
+    {
+      "id": "openrouter::z-ai/glm-5.3-flash",
+      "label": "GLM 5.3 Flash (OpenRouter)",
+      "quality": 4,
+      "price_in": 0.074,
+      "price_out": 0.24,
+      "note": "fast, long tasks"
+    },
+    {
+      "id": "openrouter::deepseek/deepseek-v4.1-flash",
+      "label": "DeepSeek V4.1 Flash (OpenRouter)",
+      "quality": 5,
+      "price_in": 0.14,
+      "price_out": 0.42,
+      "note": "strong coding and agent work; fast, no per-minute token cap"
     },
     {
       "id": "groq::openai/gpt-oss-120b",
@@ -82,7 +114,7 @@
   ],
   "presets": {
     "local": {
-      "label": "Free \u00b7 this Mac",
+      "label": "Free · this Mac",
       "agents": {
         "analyst": "ollama::qwen2.5-coder:7b",
         "planner": "ollama::qwen2.5-coder:7b",

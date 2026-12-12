@@ -51,6 +51,7 @@ class LLM:
         self.models = cfg["models"]
         self.temperature = cfg.get("temperature", 0.2)
         self.max_tokens = cfg.get("max_tokens", 4096)
+        self.reasoning_effort = cfg.get("reasoning_effort", "off")
         self.timeout = cfg.get("timeout_s", 300)
         self.stream = cfg.get("stream", True)   # stream replies, so the live log shows progress during long calls
         self.no_stream = set()                  # endpoints that refused streaming: use plain calls there
@@ -100,6 +101,9 @@ class LLM:
         payload = {"model": model, "messages": messages, "temperature": self.temperature, "max_tokens": max_tokens, "stream": stream}
         if stream:
             payload["stream_options"] = {"include_usage": True}
+        if "openrouter.ai" in ep["base_url"]:
+            # thinking models (DeepSeek V4.1 Flash) can spend the whole reply on hidden reasoning and answer nothing
+            payload["reasoning"] = {"enabled": False} if self.reasoning_effort == "off" else {"effort": self.reasoning_effort}
         body = json.dumps(payload).encode()
         # Some providers (Groq, behind Cloudflare) block Python's default User-Agent with a 403 "error code: 1010".
         headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT, **self.extra_headers, **(ep.get("headers") or {})}
@@ -263,6 +267,8 @@ class LLM:
                         break
                 except Exception as e:  # timeouts, connection resets, bad JSON, empty reply
                     last_err = repr(e)
+                    if "empty reply" in last_err and attempt >= 1:
+                        break   # twice nothing: this model won't answer this prompt, try the next one now
                 wait = min(60, 2 ** attempt * 3)
                 if self.deadline:   # never sleep past the run's end
                     wait = max(0, min(wait, self.deadline - time.time()))
@@ -284,6 +290,8 @@ def too_big(code, text):
 
 
 def daily_cap(code, text):
+    if code == 402:   # out of credit (OpenRouter: the team's budget is used up): this key won't work again today
+        return True
     return code == 429 and bool(re.search(r"per[- _]day|requests per day|\bRPD\b|daily", text or "", re.I))
 
 

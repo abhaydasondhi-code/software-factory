@@ -324,13 +324,23 @@ def create_run(body):
         src = (body.get("source") or "").strip()
         if re.match(r"^(https://|git@)", src):
             repo = os.path.join(HOME, name)
-            token = str(body.get("git_token") or "").strip() or settings()["git_token"]
+            typed = str(body.get("git_token") or "").strip()
+            saved_token = settings()["git_token"]
+            token = typed or saved_token
             try:
                 clone_repo(src, repo, token)
             except ValueError:
-                shutil.rmtree(meta)
-                raise
-            if str(body.get("git_token") or "").strip():   # it worked: keep the token for the next private repo
+                if not (typed and saved_token and typed != saved_token):
+                    shutil.rmtree(meta)
+                    raise
+                try:   # the typed token (often a browser autofill) was refused: the saved one may work
+                    clone_repo(src, repo, saved_token)
+                    token, typed = saved_token, ""
+                    body["git_token"] = ""   # and the run pushes with the saved one too
+                except ValueError:
+                    shutil.rmtree(meta)
+                    raise
+            if typed:   # it worked: keep the token for the next private repo
                 saved = read_json(SETTINGS, {}) or {}
                 saved["git_token"] = token
                 write_json(SETTINGS, saved, private=True)
