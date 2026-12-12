@@ -40,6 +40,10 @@ UI_HINT = re.compile(r"\b(ui|page|screen|form|button|component|modal|table|dashb
 UI_FILE = re.compile(r"\.(jsx|tsx|vue|svelte)$")
 TEST_FILE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+\.test\.(t|j)sx?|[^/]+_test\.go|[^/]+Test\.java|[^/]+Test\.kt|[^/]+Tests?\.swift)$")
 ARTIFACT_DIRS = (".factory", "factory-logs", "factory-run")
+# Questions about internals that models ask despite being told not to: the factory decides these itself.
+TECH_QUESTION = re.compile(r"\b(ids?|uuids?|index|indexes|storage|stored|database|framework|endpoints?|api|json|"
+                           r"file|files|module|css|styling|library|libraries|in[- ]memory|persist\w*)\b", re.I)
+
 STAGE_NOW = {"browser": "Tester is clicking through the app in a real browser", "setup": "Setting up: install, database, baseline checks", "analyze": "Analyst is reading the problem statement",
              "plan": "Planner is breaking the work into tasks", "build": "Building",
              "acceptance": "Tester is writing independent acceptance tests", "review": "Reviewer is checking every criterion",
@@ -193,13 +197,31 @@ class Factory:
         self.floor.beat()
 
     # ------------------------------------------------------------------ questions for a person
+    def find_questions(self, a):
+        """A second, narrow look: which of the analyst's assumptions guess a rule a user would notice?
+        Mid-sized models often skip the questions field in a big JSON reply but answer this one well."""
+        user = "REQUIREMENT:\n%s\n\nYOUR ASSUMPTIONS:\n%s\n\nYOUR RISKS:\n%s" % (
+            self.state["requirement"], "\n".join("- " + str(x) for x in a.get("assumptions", [])),
+            "\n".join("- " + str(x) for x in a.get("risks", [])))
+        try:
+            qs = (self.ask_json("analyze", prompt("questions"), user, "questions") or {}).get("questions") or []
+            return [q for q in qs if isinstance(q, dict) and str(q.get("impact", "high")).lower() == "high"]
+        except (LLMError, ValueError) as e:
+            self.log("questions_check_failed", error=str(e)[:150])
+            return []
+
     def ask_person(self, questions):
         """Ask a person what the requirement leaves open, and wait a limited time (question_timeout_s, default 180 s).
         Status is waiting_on_human meanwhile, on the dashboard and the big screen. Unanswered questions get the
         factory's own default. Every answer, and who gave it, is added to the requirement and to FACTORY.md."""
         qs = []
-        for q in questions[:3]:
+        for q in questions:
+            if len(qs) == 3:
+                break
             if not isinstance(q, dict) or not str(q.get("question", "")).strip():
+                continue
+            if TECH_QUESTION.search(str(q["question"])):   # internals are the factory's call, not a person's
+                self.log("question_dropped", question=str(q["question"])[:150])
                 continue
             opts = [str(o).strip()[:120] for o in (q.get("options") or []) if str(o).strip()][:5]
             qs.append({"id": "Q%d" % (len(self.state.get("decisions") or []) + len(qs) + 1),
@@ -612,7 +634,10 @@ class Factory:
         self.set_stage("analyze")
         user = "REQUIREMENT:\n%s\n\nREPOSITORY MAP:\n%s" % (self.state["requirement"], R.repo_map(self.repo))
         a = self.ask_json("analyze", prompt("analyze"), user, "acceptance_criteria")
-        decided = self.ask_person(a.get("questions") or [])
+        qs = a.get("questions") or []
+        if not qs and a.get("assumptions") and self.cfg.get("question_timeout_s", 180):
+            qs = self.find_questions(a)
+        decided = self.ask_person(qs)
         if any(d["by"] == "person" and d["answer"].strip().lower() != d["default"].strip().lower() for d in decided):
             # a person chose differently from the analyst's default: redo the criteria with the answers in the requirement
             user = "REQUIREMENT:\n%s\n\nREPOSITORY MAP:\n%s" % (self.state["requirement"], R.repo_map(self.repo))

@@ -115,6 +115,22 @@ def main():
         t0 = time.time()
         f.analyze()
         check("no waiting when time is short", time.time() - t0 < 2 and f.state["decisions"][0]["by"] == "factory")
+
+        # 4. questions about internals are dropped; the analyst gave none -> the narrow check runs, low impact ignored
+        f = factory(os.path.join(work, "d"), timeout=30)
+        seen = []
+
+        def ask_json2(role, system, user, key):
+            seen.append(key)
+            if key == "acceptance_criteria":
+                return {"summary": "s", "acceptance_criteria": ["AC1"], "assumptions": ["ids are integers"], "questions": []}
+            return {"questions": [{"question": "Should book IDs be UUIDs?", "options": ["Yes", "No"], "default": "No", "impact": "high"},
+                                  {"question": "Show the count of loans?", "options": ["Yes", "No"], "default": "No", "impact": "low"}]}
+        f.ask_json = ask_json2
+        t0 = time.time()
+        f.analyze()
+        check("narrow check asked when the analyst had no questions", seen == ["acceptance_criteria", "questions"])
+        check("internals and low-impact questions never asked", not f.state.get("decisions") and time.time() - t0 < 2)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("\n%d failed" % len(fails) if fails else "\nall passed")
