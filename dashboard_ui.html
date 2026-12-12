@@ -454,7 +454,7 @@ async function saveProviders(){try{const j=await api('/api/settings',providerFor
   if(!SEL&&W)renderWizard()}catch(e){toast(e.message)}}
 
 /* ---------- run view ---------- */
-const STAGES=[['setup','Setup'],['analyze','Analyse'],['plan','Plan'],['build','Build'],['test','Accept. tests'],['review','Review'],['done','Done']];
+const STAGES=[['setup','Setup'],['analyze','Analyse'],['plan','Plan'],['build','Build'],['test','Accept. tests'],['browser','Browser'],['review','Review'],['done','Done']];
 const ICON={done:'✅',failed:'❌',pending:'⏳',in_progress:'🔧',skipped:'⏭️',dropped:'🗑️',no_change:'➖'};
 let SCREENS='',RTAB='board',OPEN=new Set(),LAST=null,CARD=null,VIEW=localStorage.getItem('taskView')||'board';
 function openRun(name){SEL=name;history.replaceState(null,'','#run/'+encodeURIComponent(name));RTAB='board';CARD=null;OPEN=new Set();LAST=null;clearInterval(TIMER);loadRuns();
@@ -515,18 +515,28 @@ async function tick(first){if(!SEL)return;let x;try{x=await api('/api/runs/'+SEL
   $('#crlist').innerHTML=(x.change_requests||[]).map(c=>`CR${c.n} at ${esc(c.received)} → ${esc(c.added.join(', ')||'no tasks')}`).join('<br>')||(running?'':'Start a new run to apply changes.');
   const ns=(x.tasks||[]).length,nc=crit.length;
   const tabs=[['board','Tasks',ns?`${x.done}/${ns}`:''],['crit','Criteria',nc?`${met}/${nc}`:''],['cr','Change request',(x.change_requests||[]).length||''],
-   ...(SCREENS?[['screens','App screens','']]:[]),['tasks','Assumptions',(x.assumptions||[]).length||''],['log','Live log',''],['report','Report',''],['agents','Agents & cost',''],['req','Requirement','']];
+   ...(SCREENS?[['screens','App screens','']]:[]),...(x.browser?[['browser','Browser check',(x.browser.flows||[]).length?`${x.browser.flows.filter(f=>f.ok).length}/${x.browser.flows.length}`:'']]:[]),['tasks','Assumptions',(x.assumptions||[]).length||''],['log','Live log',''],['report','Report',''],['agents','Agents & cost',''],['req','Requirement','']];
   if(!tabs.some(t=>t[0]===RTAB))RTAB='board';
   $('#r_tabs').innerHTML=tabs.map(([k,l,n])=>`<button class="tab ${RTAB===k?'on':''}" onclick="RTAB='${k}';tick()">${l}${n!==''?`<span class="tabcount">${n}</span>`:''}</button>`).join('');
   for(const k of ['board','crit','cr'])$('#p_'+k).style.display=RTAB===k?'':'none';
   $('#p_other').style.display=['board','crit','cr'].includes(RTAB)?'none':'';
   renderTab(x)}
 function stageText(s){return {setup:'Setting up the project and running baseline checks…',analyze:'Business analyst is reading the requirement…',plan:'Planner is breaking the work into tasks…',
-  build:'Building…',test:'Tester is writing independent acceptance tests…',review:'Final UAT reviewer is checking every criterion…',watch:'All done — waiting for change requests…'}[s]||s}
+  build:'Building…',test:'Tester is writing independent acceptance tests…',acceptance:'Tester is writing independent acceptance tests…',browser:'Tester is clicking through the app in a real browser…',review:'Final UAT reviewer is checking every criterion…',watch:'All done — waiting for change requests…'}[s]||s}
+function shotUrl(x,p){return `/api/runs/${x.name}/shot/${p.replace(/^factory-logs\/screens\//,'')}`}
+function browserHtml(x){const b=x.browser||{};const thumbs=(list)=>(list||[]).filter(Boolean).map(p=>`<a href="${shotUrl(x,p)}" target="_blank"><img src="${shotUrl(x,p)}" loading="lazy" style="width:220px;max-height:150px;object-fit:cover;object-position:top;border:1px solid #e5e7eb;border-radius:8px"></a>`).join('');
+  return `<div class="card pad"><h2>In a real browser</h2><p class="muted small" style="margin:4px 0 12px">The factory starts the app (<code>${esc(b.command||'')}</code>${b.url?` at ${esc(b.url)}`:''}) and the tester clicks through it like a person. ${esc(b.result||'Running…')}</p>
+  ${(b.flows||[]).map(f=>`<div style="border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;margin-bottom:10px">
+    <div style="display:flex;gap:8px;align-items:center"><b>${f.ok?'✅':'❌'} ${esc(f.name||'')}</b>${(f.criteria||[]).map(c=>`<span class="badge">${esc(c)}</span>`).join('')}${f.fixed?'<span class="badge free">passed after a fix</span>':''}</div>
+    ${f.ok?'':`<div class="small" style="color:#b42318;margin-top:6px">Step ${esc(String(f.failed_step||'-'))}: ${esc(f.error||'')}</div>`}
+    ${(f.errors||[]).length?`<div class="small muted" style="margin-top:4px">${f.errors.map(esc).join('<br>')}</div>`:''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${thumbs(f.screenshots)}</div></div>`).join('')}
+  ${(b.pages||[]).length?`<h3 style="font-size:14px;margin:16px 0 8px">Pages it opened by following the app's links</h3><div style="display:flex;gap:10px;flex-wrap:wrap">${b.pages.map(pg=>`<div class="small" style="width:220px">${pg.screenshot?thumbs([pg.screenshot]):''}<div><code>${esc(pg.path)}</code> ${pg.error||(pg.errors||[]).length?'⚠️ '+esc(pg.error||pg.errors.join('; ')):''}</div></div>`).join('')}</div>`:''}</div>`}
 function toggleTask(id){OPEN.has(id)?OPEN.delete(id):OPEN.add(id);tick()}
 function renderTab(x){const el=$('#r_tab');
   if(['board','crit','cr'].includes(RTAB))return;
   if(RTAB==='screens'){el.innerHTML=SCREENS;return}
+  if(RTAB==='browser'){el.innerHTML=browserHtml(x);return}
   if(RTAB==='tasks'){el.innerHTML=`<div class="card pad"><h2>Assumptions the analyst made</h2>${(x.assumptions||[]).length?`<ul style="margin:8px 0 0;padding-left:18px">${x.assumptions.map(a=>`<li>${esc(a)}</li>`).join('')}</ul>`:'<p class="muted small">None yet.</p>'}</div>`;return}
   if(RTAB==='log'){const prev=$('#logpre'),atBottom=!prev||prev.scrollTop+prev.clientHeight>=prev.scrollHeight-30,verbose=$('#verbose')?$('#verbose').checked:false;
    const lines=(x.log||'').split('\n').filter(l=>verbose||!/\] (llm |task_start)/.test(l)).map(l=>{const m=l.match(/^(\[\d\d:\d\d:\d\d\]) (\S+)(.*)$/);if(!m)return esc(l);

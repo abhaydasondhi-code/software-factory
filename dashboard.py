@@ -441,6 +441,7 @@ def run_info(name, full=False):
     info["can_retry"] = not info["running"] and (info["failed"] > 0 or any(t["status"] == "skipped" for t in tasks)
                                                  or bool(info["fatal"]) or info["phase"] != "done" or acc_bad)
     info["finished"] = st.get("finished")
+    info["browser"] = st.get("browser")
     last = ""
     try:
         with open(os.path.join(meta, "run.log"), "rb") as f:
@@ -458,7 +459,10 @@ def run_info(name, full=False):
         stage = {"watching": "watch"}.get(ph, ph)
     elif ph == "build":
         current = next((t for t in tasks if t["status"] == "in_progress"), None)
-        stage = "test" if ("acceptance" in last or "role=test" in last or (current and current["id"].startswith("AT"))) else "build"
+        if st.get("stage") == "browser" or (current and current["id"].startswith("BR")):
+            stage = "browser"
+        else:
+            stage = "test" if ("acceptance" in last or "role=test" in last or (current and current["id"].startswith("AT"))) else "build"
     else:
         stage = ph
     info["stage"] = stage
@@ -979,6 +983,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(b)))
             self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return self.wfile.write(b)
+        m = re.match(r"^/api/runs/([a-z0-9-]+)/shot/((?:[A-Za-z0-9_-]+/)*[A-Za-z0-9._-]+\.png)$", path)
+        if m:   # a browser-check screenshot, from the run's .factory/screens/
+            r = read_json(os.path.join(META, m.group(1), "run.json"))
+            root = os.path.realpath(os.path.join(r["repo"], ".factory", "screens")) if r else ""
+            shot = os.path.realpath(os.path.join(root, m.group(2))) if root else ""
+            if not shot or not shot.startswith(root + os.sep) or not os.path.isfile(shot):
+                return self._json({"error": "not found"}, 404)
+            with open(shot, "rb") as f:
+                b = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             return self.wfile.write(b)
         m = re.match(r"^/api/runs/([a-z0-9-]+)$", path)

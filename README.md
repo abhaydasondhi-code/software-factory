@@ -11,7 +11,7 @@ REQUIREMENT.md ─► ANALYZE ─► PLAN ─► for each task: BUILD ─► GAT
                     ▼          ▼
                acceptance   2-8 small tasks         ◄── CHANGE REQUEST detected ─► RE-PLAN
                criteria     with tests                  (between tasks and while waiting)
-                                                    ─► REVIEW ─► one review-fix round ─► WAIT for CR ─► REPORT
+                                                    ─► ACCEPTANCE TESTS ─► BROWSER CHECK ─► REVIEW ─► WAIT for CR ─► REPORT
 ```
 
 ## Run it
@@ -52,6 +52,7 @@ docker compose down              # stop it (runs in progress stop too)
 | `factory/standards.py` + `standards/rules.json` | Rules that block work breaking the standards (Potato login, Sunset UI, secrets) |
 | `standards/*.md` | Standards text that goes into prompts (only the parts relevant to each task) |
 | `prompts/*.md` | One short prompt per role. Tune these. |
+| `factory/web_check.py` + `factory/browser/driver.mjs` | The browser check: start the app, click through it in Chrome with Playwright, screenshots |
 | `factory/report.py` | `FACTORY.md`, written by code and refreshed after every step |
 
 ## Output in the target repo

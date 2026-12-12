@@ -71,6 +71,7 @@ check "CR file counted as human"  "grep -q '| Human interventions | 1 |' FACTORY
 check "FACTORY.md has the 4 sections" "grep -q '## 1. How the factory works' FACTORY.md && grep -q '## 3. How it tested its own work' FACTORY.md && grep -q '## 4. Decisions it made' FACTORY.md && grep -q '## 5. Where it got stuck' FACTORY.md"
 check "factory-logs/ committed"   "git ls-files factory-logs | grep -q log.jsonl"
 check "prompts saved per call"    "[ \$(git ls-files factory-logs/prompts | grep -c '.md') -ge 5 ] && grep -q '## User prompt' \$(git ls-files factory-logs/prompts | head -1)"
+check "browser stage (real app, real browser, fix and re-run)" "python3 $HERE/tests/browser_check_test.py > $WORK/browser.log 2>&1 || { cat $WORK/browser.log; false; }"
 check "floor: stages sent"        "grep -q '\"type\": \"pipeline\"' $WORK/floor.jsonl"
 check "floor: heartbeats sent"    "[ \$(grep -c '\"type\": \"heartbeat\"' $WORK/floor.jsonl) -ge 3 ]"
 check "floor: done sent"          "grep -q '\"type\": \"done\"' $WORK/floor.jsonl"

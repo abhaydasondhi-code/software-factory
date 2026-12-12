@@ -29,6 +29,7 @@ def criterion_verdicts(s):
     lost = {x.strip().upper() for t in tasks if t["status"] in ("failed", "skipped") for x in t["acceptance"]}
     acc = s.get("acceptance") or {}
     failing = {m.replace("_", "-").upper() for m in re.findall(r"test_((?:cr_)?ac\d+)", acc.get("failing_output", ""), re.I)}
+    browser_bad = {c.strip().upper() for f in (s.get("browser") or {}).get("flows", []) if not f.get("ok") for c in f.get("criteria", [])}
     for ac in (s.get("analysis") or {}).get("acceptance_criteria", []):
         key = ac.split(":")[0].strip()
         claim = reviewer.get(key, {})
@@ -36,6 +37,8 @@ def criterion_verdicts(s):
         said = " (reviewer said: %s)" % claim["status"] if claim.get("status") else ""
         if key.upper() in failing:
             status, evidence = "not_met", "independent acceptance test fails" + said
+        elif key.upper() in browser_bad:
+            status, evidence = "not_met", "its click-through in the browser fails" + said
         elif key.upper() in lost and key.upper() not in done:
             status, evidence = "not_met", "its task failed and was rolled back" + said
         elif acc.get("failing_output") and status == "met":
@@ -51,13 +54,15 @@ STAGE_TEXT = [
               "On failure the fixer gets the exact errors (up to 3 times); a task that still fails has only its own files rolled back. "
               "Each finished task is one commit, pushed straight away."),
     ("acceptance", "A separate tester writes tests from the requirement (not from the code) and runs them; failures become a fix task."),
+    ("browser", "The factory starts the app and the tester clicks through it in a real browser like a person, taking screenshots; "
+                "failing flows and page errors become a fix task, then the flows run again."),
     ("review", "A final reviewer checks the whole change against every criterion; serious findings get one round of fixes."),
     ("watch", "Waits for new stories (GitHub issues or change-request files); each is re-planned, built, tested and reviewed."),
 ]
 STUCK_EVENTS = {"llm_retry": "model call retried", "llm_fallback": "switched to a fallback model", "llm_outage": "waited out a model outage",
                 "json_repair": "asked a model to repair broken JSON", "need_files": "coder asked to see more files",
                 "reverted": "task rolled back", "push_failed": "push failed (retried later)", "replan_failed": "re-plan failed",
-                "github_error": "GitHub API error", "acceptance_skipped": "acceptance tests skipped", "time_up": "ran out of time"}
+                "github_error": "GitHub API error", "acceptance_skipped": "acceptance tests skipped", "browser_skipped": "browser check skipped", "browser_app_failed": "the app did not start for the browser check", "time_up": "ran out of time"}
 
 
 def _events(f):
@@ -153,6 +158,23 @@ def write_report(f):
         L.append("\n**Independent acceptance tests** (`%s`, written from the requirement by the tester): %s" % (acc.get("path"), acc.get("result", "")))
         if acc.get("failing_output"):
             L.append("\n<details><summary>Known gaps: failing acceptance output</summary>\n\n```\n%s\n```\n</details>" % acc["failing_output"])
+    br = s.get("browser")
+    if br:
+        L.append("\n**In a real browser** (the app started with `%s`%s): %s" % (br.get("command"), " at %s" % br["url"] if br.get("url") else "",
+                                                                          br.get("result", "")))
+        bad_pages = ["`%s`: %s" % (pg["path"], "; ".join(pg["errors"][:2]) or pg.get("error")) for pg in br.get("pages", [])
+                     if pg.get("errors") or pg.get("error")]
+        if br.get("pages"):
+            L.append("\nIt opened %d page(s) by following the app's own links%s" % (len(br["pages"]),
+                     ", with errors on: " + "; ".join(bad_pages[:4]) if bad_pages else ", all without errors."))
+        if br.get("flows"):
+            L.append("\n| Flow | Criteria | Result | Screenshots |\n|---|---|---|---|")
+            for fl in br["flows"]:
+                res = "✅ pass" + (" (after a fix)" if fl.get("fixed") else "") if fl["ok"] else "❌ step %s: %s" % (fl.get("failed_step") or "-", _cell(fl.get("error"), 140))
+                L.append("| %s | %s | %s | %s |" % (_cell(fl["name"], 60), ", ".join(fl["criteria"]) or "-", res,
+                                                    " ".join("[%d](%s)" % (i, p) for i, p in enumerate(fl["screenshots"], 1)) or "-"))
+            best = [fl["screenshots"][-1] for fl in br["flows"] if fl["ok"] and fl["screenshots"]][:3]
+            L += ["\n![%s](%s)" % (os.path.basename(p), p) for p in best]
     fs = s.get("final_standards")
     runs = s.get("standards_runs", [])
     if fs is not None:
@@ -213,6 +235,7 @@ def write_report(f):
     L.append("- `factory-logs/log.jsonl`: a timestamped log of every step and model call")
     L.append("- `factory-logs/prompts/`: every prompt sent to a model and its reply, one file per call")
     L.append("- `factory-logs/replies/`: the coder's and fixer's raw replies, by task and attempt")
+    L.append("- `factory-logs/screens/`: screenshots from the browser check; `04-browser-flows.json` holds its flows")
     L.append("- `factory-logs/01-analysis.json`, `02-plan.json`, `03-review.json`, `cr-*.json`, `state.json`")
     L.append("- One git commit per task: `git log --oneline %s..HEAD`" % (s.get("base_commit") or "")[:8])
     with open(os.path.join(f.fdir, "REPORT.md"), "w") as fh:

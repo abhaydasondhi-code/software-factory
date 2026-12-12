@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import edits, repo as R, standards
+from . import edits, repo as R, standards, web_check
 from .floor import Floor, test_counts
 from .llm import LLM, LLMError, extract_json
 from .report import write_report
@@ -40,7 +40,7 @@ UI_HINT = re.compile(r"\b(ui|page|screen|form|button|component|modal|table|dashb
 UI_FILE = re.compile(r"\.(jsx|tsx|vue|svelte)$")
 TEST_FILE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+\.test\.(t|j)sx?|[^/]+_test\.go|[^/]+Test\.java|[^/]+Test\.kt|[^/]+Tests?\.swift)$")
 ARTIFACT_DIRS = (".factory", "factory-logs", "factory-run")
-STAGE_NOW = {"setup": "Setting up: install, database, baseline checks", "analyze": "Analyst is reading the problem statement",
+STAGE_NOW = {"browser": "Tester is clicking through the app in a real browser", "setup": "Setting up: install, database, baseline checks", "analyze": "Analyst is reading the problem statement",
              "plan": "Planner is breaking the work into tasks", "build": "Building",
              "acceptance": "Tester is writing independent acceptance tests", "review": "Reviewer is checking every criterion",
              "watch": "Finished; watching GitHub issues for new stories"}
@@ -913,6 +913,148 @@ class Factory:
         self.log("acceptance_result", result=acc["result"])
         self.save()
 
+    # ------------------------------------------------------------------ browser
+    def browser_check(self):
+        """Start the app and click through it in a real browser, the way the hidden tests do. The tester writes the flows
+        from the requirement and the pages it can see; failures become one fix task, then the failing flows run again.
+        Screenshots go to factory-logs/screens/. Skipped for projects without a web UI."""
+        round_no = len(self.state["change_requests"])
+        if (self.state.get("browser") or {}).get("round") == round_no or not self.cfg.get("browser_check", True):
+            return
+        app = web_check.detect_app(self.repo, self.cfg)
+        if not app:
+            return
+        br = {"round": round_no, "command": app["command"], "pages": [], "flows": []}
+        self.state["browser"] = br
+        if self.time_left() < 360:
+            br["result"] = "not run: not enough time left"
+            self.log("browser_skipped", reason="no time")
+            return
+        err = web_check.ensure_driver()
+        if err:
+            br["result"] = "not run: " + err
+            self.log("browser_skipped", reason=err)
+            return
+        self.set_stage("browser")
+        shots = os.path.join(self.fdir, "screens", "round%d" % round_no)
+        shutil.rmtree(shots, ignore_errors=True)
+        proc, url = self.start_web_app(app, br)
+        if not url:
+            return
+        br["url"] = url
+        try:
+            crawl = web_check.run_driver({"base_url": url, "crawl": True, "flows": []}, os.path.join(shots, "pages"))
+            br["pages"] = [{"path": pg["path"], "status": pg.get("status"), "errors": pg.get("errors", []),
+                            "error": pg.get("error"), "screenshot": self.shot_path(shots, "pages", pg.get("screenshot"))}
+                           for pg in crawl.get("pages", [])]
+            if crawl.get("fatal"):
+                br["result"] = "not run: " + crawl["fatal"][:200]
+                self.log("browser_skipped", reason=crawl["fatal"][:200])
+                return
+            user = ("REQUIREMENT:\n%s\n\n%sACCEPTANCE CRITERIA:\n%s\n\nTHE APP IS RUNNING AT %s. PAGES:\n%s\n\n%s"
+                    % (self.state["requirement"],
+                       "".join("CHANGE REQUEST %d:\n%s\n\n" % (c["n"], c["text"]) for c in self.state["change_requests"]),
+                       "\n".join(self.state["analysis"]["acceptance_criteria"]), url, web_check.inventory_text(crawl),
+                       self.sign_in_hints()))
+            try:
+                spec = self.ask_json("test", prompt("browser"), user, "flows")
+            except (LLMError, ValueError) as e:
+                br["result"] = "not run: the tester could not write flows (%s)" % str(e)[:120]
+                return
+            flows = [f for f in spec.get("flows", []) if isinstance(f, dict) and f.get("steps")][:6]
+            self.artifact("04-browser-flows.json", {"flows": flows})
+            res = web_check.run_driver({"base_url": url, "flows": flows}, os.path.join(shots, "flows"))
+        finally:
+            web_check.stop_app(proc)
+        br["flows"] = [self.flow_record(f, shots, "flows") for f in res.get("flows", [])]
+        page_errors = ["%s: %s" % (pg["path"], e) for pg in br["pages"] for e in (pg["errors"] or [])
+                       if "page error" in e or e.startswith("HTTP 5")]
+        failing = [f for f in br["flows"] if not f["ok"]]
+        self.log("browser_run", flows=len(br["flows"]), failed=len(failing), page_errors=len(page_errors))
+        if res.get("fatal"):
+            br["result"] = "browser driver failed: " + res["fatal"][:200]
+        if (failing or page_errors) and self.time_left() > 600:
+            self.browser_fix(br, flows, failing, page_errors, shots, app, round_no)
+        ok = sum(f["ok"] for f in br["flows"])
+        br["result"] = br.get("result") or ("%d/%d click-through flows pass in a real browser" % (ok, len(br["flows"])))
+        self.log("browser_result", result=br["result"])
+        self.save()
+
+    def start_web_app(self, app, br):
+        """Start the app for the browser check. If it won't start, one fix task gets the output, then one more try."""
+        log_path = os.path.join(self.fdir, "app.log")
+        for attempt in (1, 2):
+            try:
+                return web_check.start_app(self.repo, app, log_path)
+            except RuntimeError as e:
+                br["result"] = "the app did not start: %s" % str(e)[:300]
+                self.log("browser_app_failed", attempt=attempt, error=str(e)[:200])
+                if attempt == 2 or self.time_left() < 600:
+                    return None, None
+                fix = self.new_task({"id": "BR%d-START" % br["round"], "title": "Make the app start",
+                                     "description": "The app must start with `%s` and serve its web page, so it can be tested in "
+                                                    "a browser. It did not:\n%s" % (app["command"], str(e)[-2000:]),
+                                     "files_to_read": [], "files_to_change": [c for c in self.changed_files() if not TEST_FILE.search(c)][:4]}, 1)
+                self.state["tasks"].append(fix)
+                self.save()
+                self.run_task(fix)
+                self.set_stage("browser")
+        return None, None
+
+    def sign_in_hints(self):
+        """README and seed/fixture files, where sample users and data usually live."""
+        files = [f for f in R.list_files(self.repo, 3000) if re.search(r"(^|/)(README\.md|[^/]*(seed|fixture)[^/]*\.(ts|js|json|sql|py))$", f, re.I)]
+        files.sort(key=lambda f: (not f.endswith("README.md"), f.count("/")))
+        return "README AND SAMPLE DATA (for sign-in details and existing records):\n" + R.read_files(self.repo, files[:4], 5000) if files else ""
+
+    def shot_path(self, shots, sub, name):
+        """Where a screenshot ends up in the committed logs (relative to the repo root)."""
+        if not name:
+            return None
+        return "factory-logs/" + os.path.relpath(os.path.join(shots, sub, name), self.fdir).replace(os.sep, "/")
+
+    def flow_record(self, f, shots, sub):
+        return {"name": f.get("name"), "criteria": f.get("criteria") or [], "ok": bool(f.get("ok")),
+                "error": f.get("error"), "failed_step": f.get("failed_step"), "step": f.get("step"),
+                "errors": f.get("errors") or [], "page_text": (f.get("page_text") or "")[:800],
+                "screenshots": [self.shot_path(shots, sub, x) for x in f.get("screenshots") or []]}
+
+    def browser_fix(self, br, flows, failing, page_errors, shots, app, round_no):
+        """One fix task from what the browser saw, then run the failing flows again."""
+        detail = []
+        for f in failing:
+            detail.append("FLOW %r (criteria %s) failed at step %s %s: %s\nConsole/server errors: %s\nPage text there:\n%s"
+                          % (f["name"], ",".join(f["criteria"]) or "-", f.get("failed_step"), json.dumps(f.get("step")),
+                             f.get("error"), "; ".join(f["errors"]) or "none", f["page_text"][:600]))
+        if page_errors:
+            detail.append("ERRORS WHILE LOADING PAGES:\n" + "\n".join(page_errors[:10]))
+        fix = self.new_task({"id": "BR%d-FIX" % round_no, "title": "Make the app pass the browser checks",
+                             "description": ("A person-like click-through in a real browser found problems. Fix the APPLICATION "
+                                             "(frontend and/or backend) so these flows work as the requirement says. If a flow "
+                                             "uses a name the requirement leaves open, make the UI use the clearer name.\n\n"
+                                             + "\n\n".join(detail))[:6000],
+                             "files_to_read": [], "files_to_change": [c for c in self.changed_files() if not TEST_FILE.search(c)][:5],
+                             "acceptance": sorted({c for f in failing for c in f["criteria"]})}, 1)
+        self.state["tasks"].append(fix)
+        self.save()
+        self.run_task(fix)
+        self.set_stage("browser")
+        if fix["status"] != "done" or not failing:
+            return
+        proc, url = self.start_web_app(app, br)
+        if not url:
+            return
+        try:
+            again = [f for f in flows if f.get("name") in {x["name"] for x in failing}]
+            res = web_check.run_driver({"base_url": url, "flows": again}, os.path.join(shots, "after-fix"))
+        finally:
+            web_check.stop_app(proc)
+        redo = {f["name"]: self.flow_record(f, shots, "after-fix") for f in res.get("flows", [])}
+        for i, f in enumerate(br["flows"]):
+            if f["name"] in redo:
+                br["flows"][i] = dict(redo[f["name"]], fixed=redo[f["name"]]["ok"])
+        self.log("browser_rerun", passed=sum(f["ok"] for f in redo.values()), of=len(redo))
+
     # ------------------------------------------------------------------ review
     def review(self):
         if self.time_left() < 120:
@@ -926,10 +1068,14 @@ class Factory:
         acc = self.state.get("acceptance") or {}
         task_view = "\n".join("%s [%s] covers %s: %s" % (t["id"], t["status"], ",".join(t["acceptance"]) or "-", t["title"])
                               for t in self.state["tasks"])
+        br = self.state.get("browser") or {}
+        browser_view = "\n".join("%s %s (%s)%s" % ("PASS" if f["ok"] else "FAIL", f["name"], ",".join(f["criteria"]) or "-",
+                                                    "" if f["ok"] else ": " + (f.get("error") or "")[:150]) for f in br.get("flows", []))
         user = ("ACCEPTANCE CRITERIA:\n%s\n\nTASKS (a failed or skipped task's code was ROLLED BACK and is NOT in the diff):\n%s"
-                "\n\nINDEPENDENT ACCEPTANCE TESTS: %s\n%s\n\nCHECK RESULTS:\n%s\n\nSTANDARDS:\n%s\n\nDIFF:\n%s"
+                "\n\nINDEPENDENT ACCEPTANCE TESTS: %s\n%s\n\nIN A REAL BROWSER: %s\n%s\n\nCHECK RESULTS:\n%s\n\nSTANDARDS:\n%s\n\nDIFF:\n%s"
                 % ("\n".join(self.state["analysis"]["acceptance_criteria"]), task_view,
                    acc.get("result", "not run"), acc.get("failing_output", "")[-1200:],
+                   br.get("result", "not run"), browser_view,
                    "\n".join("%s: %s" % (k, "PASS" if v["ok"] else "FAIL") for k, v in checks.items()),
                    standards.format_findings(self.state["final_standards"]), R.tail(diff, 30000)))
         try:
@@ -962,6 +1108,7 @@ class Factory:
         self.save()
         self.build_all()
         self.acceptance()
+        self.browser_check()
         self.state["phase"] = "review"
         self.save()
         self.review()
@@ -1057,7 +1204,7 @@ class Factory:
         for f in glob.glob(os.path.join(self.fdir, "*")):
             if os.path.isfile(f) and not f.endswith(".tmp"):
                 shutil.copy(f, art)
-        for sub in ("replies", "prompts"):     # raw replies by task/attempt, and every prompt sent to a model
+        for sub in ("replies", "prompts", "screens"):   # raw replies, every prompt sent to a model, browser screenshots
             d = os.path.join(self.fdir, sub)
             if os.path.isdir(d):
                 shutil.copytree(d, os.path.join(art, sub), dirs_exist_ok=True)

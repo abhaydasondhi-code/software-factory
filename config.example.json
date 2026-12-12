@@ -56,5 +56,11 @@
     "sunset_package": "@your-scope/sunset-ui",
     "npm_registry": "https://npm.example.com/",
     "potato_url": "https://potato.example.com"
+  },
+  "browser_check": true,
+  "app": {
+    "_comment": "Optional. How to start the web app for the browser check; by default the factory uses the dev/start script in package.json (or app/server.py) and finds the URL in its output. {port} is replaced by a free port.",
+    "command": "",
+    "url": ""
   }
 }

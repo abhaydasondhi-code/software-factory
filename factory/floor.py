@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 
-STAGES = ["setup", "analyze", "plan", "build", "acceptance", "review", "watch"]
+STAGES = ["setup", "analyze", "plan", "build", "acceptance", "browser", "review", "watch"]
 STATUSES = ("working", "blocked", "waiting_on_human", "done")
 
 

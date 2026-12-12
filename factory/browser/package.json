@@ -1,0 +1,9 @@
+{
+  "name": "factory-browser-driver",
+  "private": true,
+  "description": "Drives a real browser for the factory's click-through checks. Installed on first use.",
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.66.0"
+  }
+}

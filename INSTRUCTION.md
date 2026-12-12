@@ -16,6 +16,7 @@ You can drive it from a web dashboard or from the command line. Both run the sam
   - **Groq** free tier (`https://api.groq.com/openai/v1`, key from console.groq.com)
   - **OpenRouter** free models (`https://openrouter.ai/api/v1`, key from openrouter.ai)
   - any other OpenAI-compatible URL and key
+- Node.js, for the browser check: it installs Playwright for itself on first use and uses Google Chrome if it is installed (otherwise run `npx playwright install chromium` once).
 - Whatever the target project needs to build and test, e.g. Node and pnpm, Docker for a database, Xcode and the Android SDK for mobile apps.
 
 ### Get it
@@ -100,6 +101,7 @@ Click **New task** and go through the five steps:
 | `cr_globs`, `cr_command` | Where change requests come from, besides GitHub issues (files such as `CHANGE_REQUEST*.md`, or a command's output) |
 | `github_issues` | Pick up open GitHub issues as new stories (default on) |
 | `floor` | `{"url": "...", "token": "..."}` for live status reports to a status screen; or set `FACTORY_FLOOR_URL` / `FACTORY_FLOOR_TOKEN` |
+| `browser_check`, `app` | Turn the browser stage off (`false`), or say how to start the web app: `{"command": "pnpm run dev", "url": ""}` (`{port}` is replaced by a free port; with no URL, the factory reads it from the app's output) |
 | `org` | Your company's UI package, registry and sign-in URL, filled into the standards in `standards/` |
 
 ---
@@ -114,6 +116,7 @@ Click **New task** and go through the five steps:
 | **plan** | The planner splits the work into small tasks, each with files to change and how to test it. Code checks that every criterion is covered. | `factory-logs/02-plan.json`; tasks appear on the board |
 | **build** | For each task: the coder writes edits, then the gates run (edits apply, standards rules, type check, lint, tests, build). If a gate fails, the fixer gets the exact errors, up to 3 times. A task that still fails has only its own files rolled back, and the run goes on. | One commit per task, `factory(T1): ...`, pushed to main |
 | **acceptance** | A separate tester writes tests from the requirement, not from the code, and runs them. If they fail, a fix task is added. | Acceptance tests in the repo, results in the report |
+| **browser** | The factory starts the app, opens it in a real browser (Chrome, through Playwright) and follows its links, taking a screenshot of every page. The tester then writes click-through flows from the acceptance criteria (go to a page, fill a field, click, expect the result) and they run like a person would. Failing flows and page errors become one fix task, then the failing flows run again. Skipped for projects without a web UI. | Run page: **Browser check** tab with every flow and screenshot; `factory-logs/screens/` |
 | **review** | A final reviewer checks the whole change against every criterion; high-severity findings get one round of fixes | `factory-logs/03-review.json` |
 | **watch** | Waits for change requests (new GitHub issues or files) until `watch_until`. Each one is re-planned, built, tested and reviewed, and the issue gets a comment and is closed. | `factory-logs/cr-*.json`, issue comments |
 
