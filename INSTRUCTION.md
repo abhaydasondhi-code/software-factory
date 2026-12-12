@@ -1,6 +1,6 @@
-# How to run the software factory
+# How to run Infinity Labs
 
-The factory takes a requirement and a git repository, and on its own produces tested, committed code plus a report.
+Infinity Labs is a software factory. It takes a requirement and a git repository, and on its own produces tested, committed code plus a report.
 This page covers three things: **how to run it**, **how to start a job**, and **how to follow a job through each stage**.
 
 You can drive it from a web dashboard or from the command line. Both run the same pipeline.
@@ -110,14 +110,14 @@ Click **New task** and go through the five steps:
 | Stage | What happens | What you see |
 |---|---|---|
 | **setup** | Opens the repo, detects the stack and its commands, starts the database, runs the existing tests to get a baseline | `setup` events in the log |
-| **analyze** | The analyst turns the requirement into acceptance criteria, assumptions and open questions | `factory-run/01-analysis.json` |
-| **plan** | The planner splits the work into small tasks, each with files to change and how to test it. Code checks that every criterion is covered. | `factory-run/02-plan.json`; tasks appear on the board |
+| **analyze** | The analyst turns the requirement into acceptance criteria, assumptions and open questions | `factory-logs/01-analysis.json` |
+| **plan** | The planner splits the work into small tasks, each with files to change and how to test it. Code checks that every criterion is covered. | `factory-logs/02-plan.json`; tasks appear on the board |
 | **build** | For each task: the coder writes edits, then the gates run (edits apply, standards rules, type check, lint, tests, build). If a gate fails, the fixer gets the exact errors, up to 3 times. A task that still fails has only its own files rolled back, and the run goes on. | One commit per task, `factory(T1): ...`, pushed to main |
 | **acceptance** | A separate tester writes tests from the requirement, not from the code, and runs them. If they fail, a fix task is added. | Acceptance tests in the repo, results in the report |
-| **review** | A final reviewer checks the whole change against every criterion; high-severity findings get one round of fixes | `factory-run/03-review.json` |
-| **watch** | Waits for change requests (new GitHub issues or files) until `watch_until`. Each one is re-planned, built, tested and reviewed, and the issue gets a comment and is closed. | `factory-run/cr-*.json`, issue comments |
+| **review** | A final reviewer checks the whole change against every criterion; high-severity findings get one round of fixes | `factory-logs/03-review.json` |
+| **watch** | Waits for change requests (new GitHub issues or files) until `watch_until`. Each one is re-planned, built, tested and reviewed, and the issue gets a comment and is closed. | `factory-logs/cr-*.json`, issue comments |
 
-At the end it writes the report and commits it together with the logs.
+At the end it writes `FACTORY.md` and commits it together with `factory-logs/`.
 
 ### Watch it live
 - **Dashboard**: the run page has tabs. **Tasks** is a board (to do, in progress, done, failed); click a card for its
@@ -140,8 +140,8 @@ At the end it writes the report and commits it together with the logs.
 
 ### What it leaves in the repository
 - **One commit per task** under the factory's own git name, so `git log` shows exactly what it did and in what order.
-- **`FACTORY_REPORT.md`**: acceptance criteria met or not, the task table, test results before and after, change
-  requests, standards results, the review, the assumptions it made where the requirement was unclear, and model usage and cost per agent.
-- **`factory-run/`**: the full event log (`log.jsonl`), the analysis, plan and review JSON, and every raw model reply
-  by task and attempt (`replies/`).
+- **`FACTORY.md`**, written by code: how the factory works, what it built (criteria met or not, tasks, change requests),
+  how it tested its own work, the decisions it made and why, and where it got stuck and what people did.
+- **`factory-logs/`**: the full event log (`log.jsonl`), every prompt sent to a model with its reply (`prompts/`, one file
+  per call), the coder's raw replies by task and attempt (`replies/`), and the analysis, plan and review JSON.
 - The tests it added (unit tests per task, and the tester's acceptance tests).

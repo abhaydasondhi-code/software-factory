@@ -1,4 +1,6 @@
-# Buildathon factory
+# Infinity Labs
+
+A software factory.
 
 Give it a requirement and it produces tested, committed code and a report, with nobody touching it. It runs on any OpenAI-compatible open-model endpoint and needs only Python 3.9+ and git; there's nothing to install.
 
@@ -50,12 +52,12 @@ docker compose down              # stop it (runs in progress stop too)
 | `factory/standards.py` + `standards/rules.json` | Rules that block work breaking the standards (Potato login, Sunset UI, secrets) |
 | `standards/*.md` | Standards text that goes into prompts (only the parts relevant to each task) |
 | `prompts/*.md` | One short prompt per role. Tune these. |
-| `factory/report.py` | `FACTORY_REPORT.md`, written by code and refreshed after every step |
+| `factory/report.py` | `FACTORY.md`, written by code and refreshed after every step |
 
 ## Output in the target repo
-- Branch `factory/run-HHMM` with one `factory(T1): ...` commit per task.
-- `FACTORY_REPORT.md`: acceptance criteria met or not, the task table, change requests, check results before and after, standards results, the review, and model usage.
-- `factory-run/`: the full log (`log.jsonl`), the analysis, plan, review and change-request JSON, and the state file.
+- One `factory(T1): ...` commit per task: on the remote's default branch (pushed after every task) when the repo has a remote, otherwise on a branch `factory/run-HHMM`.
+- `FACTORY.md`: how the factory works, what it built (criteria met or not, tasks, change requests), how it tested its own work, the decisions it made and why, and where it got stuck and what people did.
+- `factory-logs/`: the full log (`log.jsonl`), every prompt sent to a model with its reply (`prompts/`), raw coder replies (`replies/`), the analysis, plan, review and change-request JSON, and the state file.
 
 ## Change request
 The factory picks up any new `CHANGE_REQUEST*.md` or `change-requests/*.md` in the repo, or files matching `cr_globs`, or the output of `cr_command` (for example `gh issue view 2 --json body -q .body`). It checks between tasks and every 30 s while waiting, until `watch_until`.

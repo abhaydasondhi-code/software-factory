@@ -5,6 +5,7 @@ Works with any endpoint that serves POST {base_url}/chat/completions
 Standard library only.
 """
 import json
+import os
 import re
 import time
 import urllib.error
@@ -33,6 +34,7 @@ class LLM:
     """
 
     def __init__(self, cfg, log):
+        self.transcript_dir = None   # when set, every call's prompt and reply are saved there, one file per call
         self.endpoints = {"default": {"base_url": cfg["base_url"], "api_key": cfg.get("api_key", ""),
                                       "kind": cfg.get("kind", "free")}}
         for name, ep in (cfg.get("endpoints") or {}).items():
@@ -105,6 +107,19 @@ class LLM:
         models = self.usage_by_role[role]["models"]
         models[key] = models.get(key, 0) + 1
 
+    def _transcript(self, role, model, system, user, reply, took):
+        """Save one call as <n>-<role>.md: the prompt that was sent and the reply. Never fails the call."""
+        if not self.transcript_dir:
+            return
+        try:
+            os.makedirs(self.transcript_dir, exist_ok=True)
+            n = len([f for f in os.listdir(self.transcript_dir) if f.endswith(".md")]) + 1
+            with open(os.path.join(self.transcript_dir, "%04d-%s.md" % (n, role)), "w") as f:
+                f.write("# Call %d · role %s · model %s · %s · %.1fs\n\n## System prompt\n\n%s\n\n## User prompt\n\n%s\n\n## Reply\n\n%s\n"
+                        % (n, role, model, time.strftime("%Y-%m-%d %H:%M:%S"), took, system, user, reply or "(empty)"))
+        except OSError:
+            pass
+
     def chat(self, role, system, user, max_tokens=None):
         """Return the assistant text. Tries each model for the role in order, with retries."""
         if self.blocked_models:
@@ -130,6 +145,7 @@ class LLM:
                     self._record(role, endpoint, model, data.get("usage") or {}, took)
                     self.log("llm", role=role, model=model, endpoint=endpoint, seconds=round(took, 1),
                              prompt_chars=len(system) + len(user), reply_chars=len(text))
+                    self._transcript(role, model, system, messages[1]["content"], text, took)
                     if not text:
                         raise LLMError("empty reply")
                     return text

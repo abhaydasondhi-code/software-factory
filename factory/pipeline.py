@@ -5,7 +5,7 @@
           -> acceptance tests (independent tester) -> one fix task if they fail
           -> review (+ one round of fixes for high-severity issues)
           -> watch for change requests until `watch_until` (each one: re-plan -> build -> acceptance -> review)
-          -> report (FACTORY_REPORT.md + factory-run/ committed)
+          -> report (FACTORY.md + factory-logs/ committed)
 
 With a git remote, the factory works on the remote's default branch (main) and pushes after every task, so main
 always holds the latest work. Open GitHub issues are picked up as change requests. Status goes to the event's
@@ -39,7 +39,7 @@ AUTH_HINT = re.compile(r"\b(login|log in|sign[- ]?in|logout|auth|sso|session|use
 UI_HINT = re.compile(r"\b(ui|page|screen|form|button|component|modal|table|dashboard|frontend|react|view)\b", re.I)
 UI_FILE = re.compile(r"\.(jsx|tsx|vue|svelte)$")
 TEST_FILE = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+\.test\.(t|j)sx?|[^/]+_test\.go|[^/]+Test\.java|[^/]+Test\.kt|[^/]+Tests?\.swift)$")
-ARTIFACT_DIRS = (".factory", "factory-run")
+ARTIFACT_DIRS = (".factory", "factory-logs", "factory-run")
 STAGE_NOW = {"setup": "Setting up: install, database, baseline checks", "analyze": "Analyst is reading the problem statement",
              "plan": "Planner is breaking the work into tasks", "build": "Building",
              "acceptance": "Tester is writing independent acceptance tests", "review": "Reviewer is checking every criterion",
@@ -97,6 +97,7 @@ class Factory:
                           "started": self.start.isoformat(timespec="seconds"), "tasks": [],
                           "change_requests": [], "seen_cr_hashes": []}
         self.llm = LLM(cfg["llm"], self.log)
+        self.llm.transcript_dir = os.path.join(self.fdir, "prompts")
         if resume:   # keep counting from the earlier session instead of overwriting its usage
             self.llm.usage.update(self.state.get("llm_usage") or {})
             self.llm.usage_by_role.update(self.state.get("llm_usage_by_role") or {})
@@ -483,6 +484,7 @@ class Factory:
         js_project = os.path.exists(os.path.join(self.repo, "package.json"))
         if js_project and UI_HINT.search(text) and (any(UI_FILE.search(f) for f in files) or "ui-sunset" in applies):
             docs.append(std_doc("ui-sunset", self.org()))
+            docs.append(self.sunset_agent_rules())
             docs.append(self.sunset_component_docs(text, files))
         docs = [d for d in docs if d]
         out = "\n\n".join(docs)
@@ -498,9 +500,30 @@ class Factory:
                 compact.append(d)
         return "\n\n".join(compact)[:limit]
 
+    def sunset_dir(self):
+        """The installed Sunset package: at the repo root, or inside a workspace app (pnpm puts it in apps/web/node_modules)."""
+        pkg = self.org()["SUNSET_PKG"].split("/")
+        for d in [os.path.join(self.repo, "node_modules", *pkg)] + sorted(glob.glob(os.path.join(self.repo, "*", "*", "node_modules", *pkg))):
+            if os.path.isdir(d):
+                return d
+        return os.path.join(self.repo, "node_modules", *pkg)
+
+    def sunset_agent_rules(self, budget=8000):
+        """The rules for agents that ship inside the installed Sunset package (agents/llms.txt), read before any screen is written."""
+        base = os.path.join(self.sunset_dir(), "agents")
+        for name in ("llms.txt", "llms-full.txt"):
+            path = os.path.join(base, name)
+            if os.path.isfile(path):
+                with open(path, errors="replace") as f:
+                    body = f.read()
+                if len(body) > budget:
+                    body = body[:budget] + "\n...[trimmed; full text in node_modules/%s/agents/%s]" % (self.org()["SUNSET_PKG"], name)
+                return "--- SUNSET RULES FOR AGENTS (from the installed package, agents/%s; these override anything else about UI) ---\n%s" % (name, body)
+        return ""
+
     def sunset_component_docs(self, text, files, budget=12000):
         """The exact API docs that ship in the installed Sunset package, for the components this task names or uses."""
-        base = os.path.join(self.repo, "node_modules", *self.org()["SUNSET_PKG"].split("/"), "agents", "components")
+        base = os.path.join(self.sunset_dir(), "agents", "components")
         if not os.path.isdir(base):
             return ""
         avail = {"".join(w.capitalize() for w in fn[:-3].split("-")): os.path.join(base, fn)
@@ -1028,15 +1051,16 @@ class Factory:
 
     def publish_report(self):
         """Copy the report to the repo root and commit it with the run artifacts."""
-        shutil.copy(os.path.join(self.fdir, "REPORT.md"), os.path.join(self.repo, "FACTORY_REPORT.md"))
-        art = os.path.join(self.repo, "factory-run")
+        shutil.copy(os.path.join(self.fdir, "REPORT.md"), os.path.join(self.repo, "FACTORY.md"))
+        art = os.path.join(self.repo, "factory-logs")
         os.makedirs(art, exist_ok=True)
         for f in glob.glob(os.path.join(self.fdir, "*")):
             if os.path.isfile(f) and not f.endswith(".tmp"):
                 shutil.copy(f, art)
-        replies = os.path.join(self.fdir, "replies")
-        if os.path.isdir(replies):
-            shutil.copytree(replies, os.path.join(art, "replies"), dirs_exist_ok=True)
-        R.git(self.repo, "add", "-f", "FACTORY_REPORT.md", "factory-run")
-        R.git(self.repo, "commit", "-q", "-m", "factory: run report and artifacts")
-        self.log("report", path="FACTORY_REPORT.md")
+        for sub in ("replies", "prompts"):     # raw replies by task/attempt, and every prompt sent to a model
+            d = os.path.join(self.fdir, sub)
+            if os.path.isdir(d):
+                shutil.copytree(d, os.path.join(art, sub), dirs_exist_ok=True)
+        R.git(self.repo, "add", "-f", "FACTORY.md", "factory-logs")
+        R.git(self.repo, "commit", "-q", "-m", "factory: FACTORY.md and agent logs")
+        self.log("report", path="FACTORY.md")

@@ -32,7 +32,8 @@ def detect_sunset_package(repo):
             for name in (data.get(sect) or {}):
                 if SUNSET_NAME.match(name):
                     return name
-    for d in sorted(glob.glob(os.path.join(repo, "node_modules", "@*", "sunset-ui"))):
+    for d in sorted(glob.glob(os.path.join(repo, "node_modules", "@*", "sunset-ui")) +
+                    glob.glob(os.path.join(repo, "*", "*", "node_modules", "@*", "sunset-ui"))):
         return os.path.basename(os.path.dirname(d)) + "/sunset-ui"
     return ""
 
