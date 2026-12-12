@@ -109,7 +109,8 @@ class LLM:
         try:
             r = urllib.request.urlopen(req, timeout=max(5, min(self.timeout, until - time.time())))
         except urllib.error.HTTPError as e:
-            if stream and e.code in (400, 422) and "stream" in e.read().decode(errors="replace").lower():
+            e.detail_text = e.read().decode(errors="replace")   # read once: the retry logic needs it too
+            if stream and e.code in (400, 422) and "stream" in e.detail_text.lower():
                 self.no_stream.add(endpoint)       # this endpoint can't stream: plain calls from now on
                 self.log("llm_no_stream", endpoint=endpoint)
                 return self._post(endpoint, model, messages, max_tokens, role, until)
@@ -237,8 +238,23 @@ class LLM:
                         raise LLMError("empty reply")
                     return text
                 except urllib.error.HTTPError as e:
-                    detail = e.read().decode(errors="replace")[:300]
+                    full = getattr(e, "detail_text", None)
+                    if full is None:
+                        full = e.read().decode(errors="replace")
+                    detail = full[:300]
                     last_err = "HTTP %s %s" % (e.code, detail)
+                    if too_big(e.code, full) or daily_cap(e.code, full):
+                        # this request can never fit this model's limit, or its quota is gone for today: next model now
+                        self.log("llm_skip_model", role=role, model=model, reason="request too large" if too_big(e.code, full)
+                                 else "daily limit reached", detail=detail[:160])
+                        break
+                    if e.code == 429:
+                        wait = retry_after(e, full)
+                        if self.deadline and time.time() + wait >= self.deadline:
+                            break
+                        self.log("llm_rate_limited", role=role, model=model, wait=round(wait, 1))
+                        time.sleep(wait)
+                        continue
                     if e.code in (400, 401, 403, 404):
                         # bad request / auth / unknown model: retrying the same model won't help
                         if e.code == 400 and "context" in detail.lower():
@@ -257,6 +273,32 @@ class LLM:
 
 
 CLOSED_MODEL = re.compile(r"claude|anthropic|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b", re.I)
+
+
+def too_big(code, text):
+    """The request alone is bigger than the model's per-minute token limit (Groq: 413, or 429 with Requested > Limit)."""
+    if code == 413:
+        return True
+    m = re.search(r"Limit (\d+), Requested (\d+)", text or "")
+    return bool(m and int(m.group(2)) > int(m.group(1)))
+
+
+def daily_cap(code, text):
+    return code == 429 and bool(re.search(r"per[- _]day|requests per day|\bRPD\b|daily", text or "", re.I))
+
+
+def retry_after(err, text):
+    """How long the provider asks us to wait before the next try (header or 'try again in 7.5s'), within 1-60 s."""
+    wait = None
+    try:
+        wait = float(err.headers.get("retry-after"))
+    except (TypeError, ValueError, AttributeError):
+        pass
+    if wait is None:
+        m = re.search(r"try again in (?:(\d+)m)?([\d.]+)(ms|s)", text or "")
+        if m:
+            wait = int(m.group(1) or 0) * 60 + float(m.group(2)) / (1000 if m.group(3) == "ms" else 1)
+    return max(1.0, min(60.0, (wait or 5.0) + 0.5))
 
 
 def closed_models(models):

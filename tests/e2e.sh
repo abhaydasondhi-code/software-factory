@@ -82,6 +82,7 @@ check "questions: answer, timeout, re-analysis" "python3 $HERE/tests/questions_t
 check "security: no secrets to project code or logs" "python3 $HERE/tests/security_test.py > $WORK/security.log 2>&1 || { cat $WORK/security.log; false; }"
 check "README updated by the factory" "[ \$(git log --format=%s | grep -c 'factory: README') -ge 1 ] && grep -q 'potato_config' README.md && grep -qF 'README:** updated' FACTORY.md"
 check "model calls: time limit per call and at the run's end" "python3 $HERE/tests/llm_timeout_test.py > $WORK/timeout.log 2>&1 || { cat $WORK/timeout.log; false; }"
+check "provider limits: fallback at once, wait when asked" "python3 $HERE/tests/llm_limits_test.py > $WORK/limits.log 2>&1 || { cat $WORK/limits.log; false; }"
 check "Sunset rules found in every package layout" "python3 $HERE/tests/sunset_rules_test.py > $WORK/sunset.log 2>&1 || { cat $WORK/sunset.log; false; }"
 check "floor: stages sent"        "grep -q '\"type\": \"pipeline\"' $WORK/floor.jsonl"
 check "floor: heartbeats sent"    "[ \$(grep -c '\"type\": \"heartbeat\"' $WORK/floor.jsonl) -ge 3 ]"
