@@ -267,7 +267,7 @@ async function loadMeta(){META=await api('/api/meta');S=META.settings;CAT=META.c
 
 /* ---------- new task wizard ---------- */
 let W=null, STEP=1;
-function freshWizard(){return {req:'',name:'',tpl:'python-web',source:'',minutes:30,watch:0,cmds:{test:'',build:'',lint:'',install:''},
+function freshWizard(){return {req:'',name:'',tpl:'python-web',source:'',minutes:30,watch:0,floor:false,cmds:{test:'',build:'',lint:'',install:''},
   agents:JSON.parse(JSON.stringify(S.agents)),files:[],remember:true,preset:null,
   design:'',designFor:'',designMeta:null,questions:[],answers:{},uiNotes:'',useDesign:true,designing:false}}
 async function showNew(){SEL=null;$('#main').classList.remove('full');if(location.hash.startsWith('#run/'))history.replaceState(null,'',location.pathname);clearInterval(TIMER);if(!META)await loadMeta();if(!W)W=freshWizard();STEP=1;loadRuns();renderWizard()}
@@ -357,7 +357,10 @@ function paneLaunch(){const iss=teamIssues(),t=META.templates.find(x=>x.id===W.t
    <dt>Team</dt><dd>${Object.keys(META.agents).map(a=>`<div>${AG_ICON[a]} <b>${esc(META.agents[a])}</b>: ${esc(entry(W.agents[a].model).label)} <span class="badge ${tierOf(W.agents[a].model)}">${tierOf(W.agents[a].model)}</span></div>`).join('')}</dd>
    <dt>Providers</dt><dd>${usedProv.map(p=>`<span class="pchip"><span class="dot ${provReady(p)?'ok':'bad'}"></span>${esc(pInfo(p).label)}</span>`).join(' ')}</dd></dl>
   ${iss.need.length?`<div class="notice bad">Set up ${iss.need.map(p=>esc(pInfo(p).label)).join(', ')} first. <a href="#" onclick="openProviders();return false">Open providers →</a></div>`:''}
-  <label style="display:flex;gap:8px;align-items:center;margin-top:16px"><input type="checkbox" ${W.remember?'checked':''} onchange="W.remember=this.checked"> Remember this team as my default</label>
+  ${(()=>{const ready=S.floor&&S.floor.url&&S.floor.has_token;return `<label class="floorsw ${W.floor?'on':''}" style="display:flex;gap:10px;align-items:flex-start;margin-top:16px;padding:12px 14px;border:1px solid ${W.floor?'#f0b429':'var(--line,#e5e7eb)'};border-radius:10px;background:${W.floor?'#fffbeb':'transparent'}">
+    <input type="checkbox" style="margin-top:3px" ${W.floor?'checked':''} ${ready?'':'disabled'} onchange="W.floor=this.checked;renderWizard()">
+    <span><b>Report to Factory Floor</b> (the event's big screen)<br><span class="small muted">${ready?(W.floor?'On: this run sends its stages, a heartbeat every minute, and <b>done</b> when it finishes. The first done sets your finish time, so use this only for the real run.':'Off: a practice run. Nothing is sent to the big screen.'):'Set the Factory Floor address and token in <a href="#" onclick="openProviders();return false">Providers &amp; keys</a> first.'}</span></span></label>`})()}
+  <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" ${W.remember?'checked':''} onchange="W.remember=this.checked"> Remember this team as my default</label>
   <div class="nav"><button class="btn" onclick="go(4)">← Back</button><button class="btn primary big" id="go" onclick="launch()" ${iss.need.length?'disabled':''}>🚀 Start factory</button></div>`}
 /* ---------- high-level design from the BRD ---------- */
 function paneDesign(){const stale=W.design&&W.designFor!==W.req,m=W.designMeta||{};
@@ -395,7 +398,7 @@ function fullRequirement(){let r=W.req.trim();
   return r}
 async function launch(){const b=$('#go');b.disabled=true;b.textContent='Setting up…';
   try{const j=await api('/api/runs',{requirement:fullRequirement(),name:W.name,template:W.tpl,source:W.source.trim(),git_token:(W.token||'').trim(),minutes:W.minutes,watch_minutes:W.watch,
-    cmd_test:W.cmds.test,cmd_build:W.cmds.build,cmd_lint:W.cmds.lint,cmd_install:W.cmds.install,agents:W.agents,save_default:W.remember,
+    cmd_test:W.cmds.test,cmd_build:W.cmds.build,cmd_lint:W.cmds.lint,cmd_install:W.cmds.install,agents:W.agents,save_default:W.remember,report_floor:!!W.floor,
     files:W.files.map(u=>({name:u.name,text:u.text}))});
    if(W.remember){S.agents=JSON.parse(JSON.stringify(W.agents))}if((W.token||'').trim())S.has_git_token=true;W=null;toast('Factory started');openRun(j.name)}
   catch(e){toast(e.message);b.disabled=false;b.textContent='🚀 Start factory'}}

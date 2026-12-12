@@ -180,15 +180,18 @@ def public_settings(s):
     return out
 
 
-def run_env(s):
-    """Environment for a factory run: secrets go here, never into a file in the project."""
+def run_env(s, floor=False):
+    """Environment for a factory run: secrets go here, never into a file in the project.
+    Factory Floor (the event's big screen) only when the run asked for it: a practice run must never send `done`."""
     env = dict(os.environ, PYTHONUNBUFFERED="1")
     if s.get("git_token"):
         env["FACTORY_GIT_TOKEN"] = s["git_token"]
-    if s["floor"]["url"]:
+    env.pop("FACTORY_FLOOR_URL", None)
+    env.pop("FACTORY_FLOOR_TOKEN", None)
+    if floor and s["floor"]["url"]:
         env["FACTORY_FLOOR_URL"] = s["floor"]["url"]
-    if s["floor"]["token"]:
-        env["FACTORY_FLOOR_TOKEN"] = s["floor"]["token"]
+        if s["floor"]["token"]:
+            env["FACTORY_FLOOR_TOKEN"] = s["floor"]["token"]
     return env
 
 
@@ -397,13 +400,15 @@ def create_run(body):
         write_json(SETTINGS, s, private=True)
 
     log = open(os.path.join(meta, "run.log"), "w")
-    env = run_env(settings() if not body.get("git_token") else merge_settings(body))
+    report_floor = bool(body.get("report_floor"))
+    env = run_env(settings() if not body.get("git_token") else merge_settings(body), report_floor)
     p = subprocess.Popen([sys.executable, os.path.join(HERE, "run.py"), "run", "--repo", repo, "--req", req_path, "--config", cfg_path],
                          cwd=HERE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     PROCS[name] = p
     write_json(os.path.join(meta, "run.json"), {"name": name, "repo": repo, "template": tpl, "pid": p.pid,
                                                 "source": (body.get("source") or "").strip() if tpl == "existing" else "",
                                                 "created": time.strftime("%Y-%m-%d %H:%M:%S"), "minutes": minutes,
+                                                "report_floor": report_floor,
                                                 "model": s["agents"]["coder"]["model"].split("::")[-1], "requirement": req_text,
                                                 "agents": {a: dict(v, label=AGENT_LABELS[a], tier=tier_of(v["model"])) for a, v in s["agents"].items()}})
     return name
@@ -799,7 +804,7 @@ def retry_run(name, task=None):
     log = open(os.path.join(meta, "run.log"), "a")
     log.write("\n[%s] ---------------- retry%s requested from the dashboard\n" % (time.strftime("%H:%M:%S"), " of " + task if task else ""))
     log.flush()
-    p = subprocess.Popen(args, cwd=HERE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=run_env(s))
+    p = subprocess.Popen(args, cwd=HERE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=run_env(s, r.get("report_floor", False)))
     PROCS[name] = p
     r.update(pid=p.pid, started=time.strftime("%Y-%m-%d %H:%M:%S"), retries=r.get("retries", 0) + 1,
              model=s["agents"]["coder"]["model"].split("::")[-1],
