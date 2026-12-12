@@ -15,6 +15,8 @@ ANALYSIS = {
     "stack": "python, unittest",
     "acceptance_criteria": ["AC1: calc.subtract(a, b) returns a - b", "AC2: potato_config() reads POTATO_* settings from env"],
     "assumptions": ["Config is read from environment variables"],
+    "questions": [{"question": "Should subtract accept floats as well as integers?", "options": ["Yes", "Integers only"],
+                   "default": "Yes", "why": "The requirement does not say; Python handles both at no cost."}],
     "risks": [],
     "standards_apply": ["auth-potato"],
 }

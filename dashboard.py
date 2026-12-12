@@ -441,6 +441,9 @@ def run_info(name, full=False):
     info["can_retry"] = not info["running"] and (info["failed"] > 0 or any(t["status"] == "skipped" for t in tasks)
                                                  or bool(info["fatal"]) or info["phase"] != "done" or acc_bad)
     info["finished"] = st.get("finished")
+    from factory import questions as Q
+    info["questions"] = Q.open_questions(r["repo"]) if info["running"] else []
+    info["decisions"] = st.get("decisions") or []
     info["browser"] = st.get("browser")
     last = ""
     try:
@@ -1031,7 +1034,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(design_brd(body))
             if path == "/api/extract":
                 return self._json(extract_text(os.path.basename(body.get("name") or "file"), body.get("data") or ""))
-            m = re.match(r"^/api/runs/([a-z0-9-]+)/(cr|stop|open|try|stop_app|retry|delete)$", path)
+            m = re.match(r"^/api/runs/([a-z0-9-]+)/(cr|stop|open|try|stop_app|retry|delete|answer)$", path)
             if not m or not os.path.exists(os.path.join(META, m.group(1), "run.json")):
                 return self._json({"error": "not found"}, 404)
             name, action = m.groups()
@@ -1052,6 +1055,11 @@ class Handler(BaseHTTPRequestHandler):
                 retry_run(name, str(body.get("task") or "").strip() or None)
             elif action == "delete":
                 return self._json(delete_run(name, bool(body.get("files"))))
+            elif action == "answer":   # a person answers a question the run is waiting on
+                from factory import questions as Q
+                err = Q.answer(read_json(os.path.join(META, name, "run.json"))["repo"], str(body.get("id") or ""), str(body.get("answer") or ""))
+                if err:
+                    raise ValueError(err)
             return self._json({"ok": True})
         except (ValueError, OSError, urllib.error.URLError, subprocess.SubprocessError) as e:
             return self._json({"error": str(e)}, 400)

@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import edits, repo as R, standards, web_check
+from . import edits, questions as Q, repo as R, standards, web_check
 from .floor import Floor, test_counts
 from .llm import LLM, LLMError, extract_json
 from .report import write_report
@@ -192,6 +192,67 @@ class Factory:
         self.status = status
         self.floor.beat()
 
+    # ------------------------------------------------------------------ questions for a person
+    def ask_person(self, questions):
+        """Ask a person what the requirement leaves open, and wait a limited time (question_timeout_s, default 180 s).
+        Status is waiting_on_human meanwhile, on the dashboard and the big screen. Unanswered questions get the
+        factory's own default. Every answer, and who gave it, is added to the requirement and to FACTORY.md."""
+        qs = []
+        for q in questions[:3]:
+            if not isinstance(q, dict) or not str(q.get("question", "")).strip():
+                continue
+            opts = [str(o).strip()[:120] for o in (q.get("options") or []) if str(o).strip()][:5]
+            qs.append({"id": "Q%d" % (len(self.state.get("decisions") or []) + len(qs) + 1),
+                       "question": str(q["question"]).strip()[:300], "options": opts,
+                       "default": (str(q.get("default") or "").strip() or (opts[0] if opts else "the simplest reasonable choice"))[:200],
+                       "why": str(q.get("why") or "").strip()[:300]})
+        if not qs:
+            return []
+        timeout = int(self.cfg.get("question_timeout_s", 180))
+        if timeout > 0 and self.time_left() < timeout + 600:
+            timeout = 0                                  # no time to wait: decide straight away
+        got = {}
+        if timeout > 0:
+            Q.post(self.repo, qs, timeout)
+            self.state["asking"] = qs[0]["question"] if len(qs) == 1 else "%d questions, e.g. %s" % (len(qs), qs[0]["question"])
+            self.set_status("waiting_on_human")
+            self.save()
+            self.log("questions_asked", ids=",".join(q["id"] for q in qs), timeout_s=timeout)
+            print("\n" + "\n".join("QUESTION %s: %s%s  (default: %s)  answer: python3 run.py answer --repo %s --id %s --text '...'"
+                                   % (q["id"], q["question"], " [" + " / ".join(q["options"]) + "]" if q["options"] else "",
+                                      q["default"], self.repo, q["id"]) for q in qs) + "\n", flush=True)
+            Q.notify("Infinity Labs has %s" % ("a question" if len(qs) == 1 else "%d questions" % len(qs)), qs[0]["question"])
+            end = time.time() + timeout
+            try:
+                while time.time() < end:
+                    got = Q.answers(self.repo)
+                    if all(q["id"] in got for q in qs):
+                        break
+                    time.sleep(2)
+                got = Q.answers(self.repo)
+            finally:
+                Q.close(self.repo)
+                self.state.pop("asking", None)
+                self.set_status("working")
+        decided = []
+        for q in qs:
+            a = got.get(q["id"])
+            if a:
+                d = dict(q, answer=a["answer"], by="person", at=a.get("at"))
+                self.add_human("answered_question", "%s: %s -> %s" % (q["id"], q["question"][:80], a["answer"][:80]))
+            else:
+                d = dict(q, answer=q["default"], by="factory",
+                         at=now(), note="no answer within %ds" % timeout if timeout else "no time to wait for an answer")
+            decided.append(d)
+        self.state.setdefault("decisions", []).extend(decided)
+        self.state["requirement"] = self.state["requirement"].rstrip() + "\n\n## Answers to the factory's questions\n" + "\n".join(
+            "- %s %s\n  Answer: %s (%s)" % (d["id"], d["question"], d["answer"],
+                                          "answered by a person" if d["by"] == "person" else "decided by the factory: " + d["note"])
+            for d in decided)
+        self.log("questions_decided", **{d["id"]: d["by"] for d in decided})
+        self.save()
+        return decided
+
     def note_tests(self, checks):
         c = (checks or {}).get("test")
         counts = test_counts(c.get("output")) if c else None
@@ -213,6 +274,8 @@ class Factory:
         cur = next((t for t in tasks if t.get("status") == "in_progress"), None)
         if self.status == "done":
             text = "Finished: %s" % self.done_message()
+        elif st.get("asking"):
+            text = "Waiting for an answer: %s" % st["asking"]
         elif cur:
             text = "%s %s: %s" % ("Fixing" if cur.get("attempts") else "Coding", cur["id"], cur.get("title", ""))
         else:
@@ -549,6 +612,15 @@ class Factory:
         self.set_stage("analyze")
         user = "REQUIREMENT:\n%s\n\nREPOSITORY MAP:\n%s" % (self.state["requirement"], R.repo_map(self.repo))
         a = self.ask_json("analyze", prompt("analyze"), user, "acceptance_criteria")
+        decided = self.ask_person(a.get("questions") or [])
+        if any(d["by"] == "person" and d["answer"].strip().lower() != d["default"].strip().lower() for d in decided):
+            # a person chose differently from the analyst's default: redo the criteria with the answers in the requirement
+            user = "REQUIREMENT:\n%s\n\nREPOSITORY MAP:\n%s" % (self.state["requirement"], R.repo_map(self.repo))
+            try:
+                a = self.ask_json("analyze", prompt("analyze"), user, "acceptance_criteria")
+            except (LLMError, ValueError) as e:
+                self.log("reanalyze_failed", error=str(e)[:150])
+        a.pop("questions", None)
         self.state["analysis"] = a
         self.artifact("01-analysis.json", a)
         self.log("analyzed", criteria=len(a["acceptance_criteria"]))

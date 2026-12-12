@@ -101,6 +101,7 @@ Click **New task** and go through the five steps:
 | `cr_globs`, `cr_command` | Where change requests come from, besides GitHub issues (files such as `CHANGE_REQUEST*.md`, or a command's output) |
 | `github_issues` | Pick up open GitHub issues as new stories (default on) |
 | `floor` | `{"url": "...", "token": "..."}` for live status reports to a status screen; or set `FACTORY_FLOOR_URL` / `FACTORY_FLOOR_TOKEN` |
+| `question_timeout_s` | How long the factory waits for an answer to its questions (default 180 seconds; `0` never waits, it decides at once) |
 | `browser_check`, `app` | Turn the browser stage off (`false`), or say how to start the web app: `{"command": "pnpm run dev", "url": ""}` (`{port}` is replaced by a free port; with no URL, the factory reads it from the app's output) |
 | `org` | Your company's UI package, registry and sign-in URL, filled into the standards in `standards/` |
 
@@ -113,6 +114,7 @@ Click **New task** and go through the five steps:
 |---|---|---|
 | **setup** | Opens the repo, detects the stack and its commands, starts the database, runs the existing tests to get a baseline | `setup` events in the log |
 | **analyze** | The analyst turns the requirement into acceptance criteria, assumptions and open questions | `factory-logs/01-analysis.json` |
+| **questions** (part of analyze) | If the analyst finds something unclear that changes what gets built, it asks up to 3 questions, each with options and the answer it would choose itself. The run shows **waiting_on_human** (on the big screen too), the Mac makes a sound, and the run page shows the questions with answer buttons. Answer there, or with `python3 run.py answer --repo <folder> --id Q1 --text "..."`. When the time is up, or if there's no time to wait, the factory uses its own answer. Every question, the answer and who gave it go into FACTORY.md. | Run page: purple panel at the top; FACTORY.md section 4 |
 | **plan** | The planner splits the work into small tasks, each with files to change and how to test it. Code checks that every criterion is covered. | `factory-logs/02-plan.json`; tasks appear on the board |
 | **build** | For each task: the coder writes edits, then the gates run (edits apply, standards rules, type check, lint, tests, build). If a gate fails, the fixer gets the exact errors, up to 3 times. A task that still fails has only its own files rolled back, and the run goes on. | One commit per task, `factory(T1): ...`, pushed to main |
 | **acceptance** | A separate tester writes tests from the requirement, not from the code, and runs them. If they fail, a fix task is added. | Acceptance tests in the repo, results in the report |

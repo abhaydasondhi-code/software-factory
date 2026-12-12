@@ -258,7 +258,7 @@ async function loadRuns(){let runs=[];try{runs=await api('/api/runs')}catch(e){r
   $('#runs').innerHTML=runs.length?runs.map(r=>{const pct=r.total?Math.round(100*r.done/r.total):0;
     const st=r.running?'run':r.fatal||r.phase==='stopped'?'bad':r.phase==='done'?(r.failed?'warn':'ok'):'';
     return `<div class="run ${r.name===SEL?'sel':''}" onclick="openRun('${r.name}')"><div class="run-top"><span class="dot ${st}"></span><b>${esc(r.name)}</b></div>
-    <div class="mini"><i style="width:${pct}%"></i></div><small>${r.done}/${r.total} tasks${r.failed?` · ${r.failed} failed`:''} · ${r.running?esc(r.stage||r.phase):ago(r.started_ts||0)}</small></div>`}).join('')
+    <div class="mini"><i style="width:${pct}%"></i></div><small>${(r.questions||[]).length?'<b style="color:#7c3aed">❓ waiting for your answer</b>':`${r.done}/${r.total} tasks${r.failed?` · ${r.failed} failed`:''} · ${r.running?esc(r.stage||r.phase):ago(r.started_ts||0)}`}</small></div>`}).join('')
     :'<div class="empty small">No runs yet.<br>Start one with “New task”.</div>'}
 function renderProvbar(){$('#provbar').innerHTML=`<div class="lbl"><span>Model providers</span><a href="#" onclick="openProviders();return false">Set up</a></div>`+
   Object.entries(CAT.providers).map(([k,p])=>`<span class="pchip" title="${esc(p.label)}" onclick="openProviders()"><span class="dot ${provReady(k)?'ok':''}"></span>${esc(p.label.split(' (')[0].replace(' on this Mac',''))}</span>`).join('')}
@@ -461,6 +461,7 @@ function openRun(name){SEL=name;history.replaceState(null,'','#run/'+encodeURICo
   $('#main').classList.add('full');
   $('#main').innerHTML=`<div id="r_head"></div>
   <div class="card sumcard"><div class="stages" id="r_stages"></div><div class="sumrow"><div id="r_stats" style="display:contents"></div><div class="now" id="r_now"></div></div></div>
+  <div id="r_ask"></div>
   <div class="tabs run-tabs" id="r_tabs"></div>
   <div class="rpane" id="p_board"><div class="card"><div class="sec-h"><h2>Tasks</h2><span style="display:flex;gap:12px;align-items:center"><span class="muted small" id="r_bcount"></span>
     <span class="presets" style="padding:3px"><button class="preset" id="v_board" onclick="setView('board')">▦ Board</button><button class="preset" id="v_list" onclick="setView('list')">☰ List</button></span></span></div>
@@ -469,7 +470,7 @@ function openRun(name){SEL=name;history.replaceState(null,'','#run/'+encodeURICo
   <div class="rpane" id="p_cr"><div class="card pad" id="r_cr" style="max-width:760px"></div></div>
   <div class="rpane" id="p_other"><div id="r_tab"></div></div>`;
   tick(true);TIMER=setInterval(tick,2500)}
-async function tick(first){if(!SEL)return;let x;try{x=await api('/api/runs/'+SEL)}catch(e){return}LAST=x;
+async function tick(first){if(!SEL)return;let x;try{x=await api('/api/runs/'+SEL)}catch(e){return}LAST=x;renderAsk(x);
   if(first||Math.random()<.35)loadRuns();
   const running=x.running,pct=x.total?Math.round(100*x.done/x.total):0,elapsed=(x.finished?Date.parse(x.finished)/1000:Date.now()/1000)-x.started_ts;
   const crit=x.criteria||[],met=crit.filter(c=>c.mark==='✅').length,allMet=crit.length>0&&met===crit.length;
@@ -532,6 +533,19 @@ function browserHtml(x){const b=x.browser||{};const thumbs=(list)=>(list||[]).fi
     ${(f.errors||[]).length?`<div class="small muted" style="margin-top:4px">${f.errors.map(esc).join('<br>')}</div>`:''}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${thumbs(f.screenshots)}</div></div>`).join('')}
   ${(b.pages||[]).length?`<h3 style="font-size:14px;margin:16px 0 8px">Pages it opened by following the app's links</h3><div style="display:flex;gap:10px;flex-wrap:wrap">${b.pages.map(pg=>`<div class="small" style="width:220px">${pg.screenshot?thumbs([pg.screenshot]):''}<div><code>${esc(pg.path)}</code> ${pg.error||(pg.errors||[]).length?'⚠️ '+esc(pg.error||pg.errors.join('; ')):''}</div></div>`).join('')}</div>`:''}</div>`}
+let ASKKEY='',ASKQ={};
+function renderAsk(x){const el=$('#r_ask');if(!el)return;const qs=x.questions||[];const key=qs.map(q=>q.id).join(',');
+  if(!qs.length){if(el.innerHTML)el.innerHTML='';ASKKEY='';return}
+  if(key!==ASKKEY){ASKKEY=key;ASKQ={};qs.forEach(q=>ASKQ[q.id]=q);   // drawn once per question set, so typing is not wiped by the refresh
+    el.innerHTML=`<div class="card" style="border:2px solid #7c3aed;background:#faf5ff;padding:14px 18px;margin-bottom:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><b>❓ The factory is waiting for your answer</b><span class="small muted" id="ask_left"></span></div>
+    ${qs.map(q=>`<div style="margin-top:12px"><div><b>${esc(q.id)}</b> ${esc(q.question)}</div>${q.why?`<div class="small muted" style="margin-top:2px">${esc(q.why)}</div>`:''}
+     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${q.options.map((o,i)=>`<button class="btn" onclick="sendAnswer('${q.id}',ASKQ['${q.id}'].options[${i}])">${esc(o)}</button>`).join('')}
+      <input class="input" id="ans_${q.id}" placeholder="Or type your answer" style="flex:1;min-width:220px" onkeydown="if(event.key==='Enter')sendAnswer('${q.id}',this.value)"><button class="btn primary" onclick="sendAnswer('${q.id}',$('#ans_${q.id}').value)">Send</button></div>
+     <div class="small muted" style="margin-top:6px">If nobody answers in time, it goes with: <b>${esc(q.default)}</b></div></div>`).join('')}</div>`}
+  const left=Math.min(...qs.map(q=>q.seconds_left));const t=$('#ask_left');if(t)t.textContent=`decides by itself in ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}`}
+async function sendAnswer(id,text){if(!(text||'').trim())return toast('Type an answer first');
+  try{await api('/api/runs/'+SEL+'/answer',{id,answer:text});ASKKEY='';toast('Answer sent: the factory carries on');tick()}catch(e){toast(e.message||String(e))}}
 function toggleTask(id){OPEN.has(id)?OPEN.delete(id):OPEN.add(id);tick()}
 function renderTab(x){const el=$('#r_tab');
   if(['board','crit','cr'].includes(RTAB))return;

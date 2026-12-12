@@ -3,6 +3,7 @@
 # It checks: plan, build, the standards gate catching a secret, the fix loop, commits,
 # a change request arriving during the watch phase, review, and the report.
 set -euo pipefail
+export FACTORY_NO_NOTIFY=1   # no desktop pop-ups from tests
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
 PORT=18765
@@ -42,7 +43,7 @@ cat > "$WORK/config.json" <<EOF
 { "llm": { "base_url": "http://127.0.0.1:$PORT/v1", "models": {"default": ["mock"]}, "retries": 1 },
   "commands": { "test": "python3 -m unittest -q" },
   "floor": { "url": "http://127.0.0.1:$FLOOR_PORT", "token": "test", "interval_s": 3 },
-  "watch_until": "45s", "watch_interval_s": 2, "hard_stop": "10m" }
+  "watch_until": "45s", "watch_interval_s": 2, "hard_stop": "15m", "question_timeout_s": 4 }
 EOF
 
 sleep 0.5
@@ -72,6 +73,10 @@ check "FACTORY.md has the 4 sections" "grep -q '## 1. How the factory works' FAC
 check "factory-logs/ committed"   "git ls-files factory-logs | grep -q log.jsonl"
 check "prompts saved per call"    "[ \$(git ls-files factory-logs/prompts | grep -c '.md') -ge 5 ] && grep -q '## User prompt' \$(git ls-files factory-logs/prompts | head -1)"
 check "browser stage (real app, real browser, fix and re-run)" "python3 $HERE/tests/browser_check_test.py > $WORK/browser.log 2>&1 || { cat $WORK/browser.log; false; }"
+check "question asked, nobody answered: factory decided" "grep -q 'Asked Q1' FACTORY.md && grep -q 'decided by the factory' FACTORY.md"
+check "answers added to the requirement" "grep -q 'Answers to the factory' .factory/state.json"
+check "floor: waiting_on_human while asking" "grep -q 'waiting_on_human' $WORK/floor.jsonl"
+check "questions: answer, timeout, re-analysis" "python3 $HERE/tests/questions_test.py > $WORK/questions.log 2>&1 || { cat $WORK/questions.log; false; }"
 check "floor: stages sent"        "grep -q '\"type\": \"pipeline\"' $WORK/floor.jsonl"
 check "floor: heartbeats sent"    "[ \$(grep -c '\"type\": \"heartbeat\"' $WORK/floor.jsonl) -ge 3 ]"
 check "floor: done sent"          "grep -q '\"type\": \"done\"' $WORK/floor.jsonl"

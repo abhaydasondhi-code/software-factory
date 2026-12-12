@@ -193,7 +193,13 @@ def write_report(f):
 
     # ---- 4. decisions
     L.append("\n## 4. Decisions it made, and why\n")
-    dec = ["Where the requirement was unclear: %s" % x for x in a.get("assumptions", [])]
+    dec = []
+    for d in s.get("decisions") or []:
+        dec.append("**Asked %s:** %s → **%s** (%s)" % (
+            d["id"], d["question"], d["answer"],
+            "answered by a person at %s" % d.get("at", "") if d["by"] == "person"
+            else "decided by the factory, %s%s" % (d.get("note", "no answer"), "; reason: " + d["why"] if d.get("why") else "")))
+    dec += ["Where the requirement was unclear: %s" % x for x in a.get("assumptions", [])]
     not_gating = [k for k in base if k not in s.get("gating", [])]
     if not_gating:
         dec.append("Did not use %s as a gate: already failing before the run, so it could not tell new breakage apart." % ", ".join(not_gating))

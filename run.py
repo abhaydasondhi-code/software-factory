@@ -7,6 +7,7 @@
   python3 run.py status --repo ../target
   python3 run.py ping   [--config config.json]              # test the model endpoint
   python3 run.py check  --repo ../target                    # run the standards gate on all files
+  python3 run.py answer --repo ../target --id Q1 --text "..."  # answer a question the factory is waiting on
 """
 import argparse
 import json
@@ -17,7 +18,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from factory import repo as R, standards  # noqa: E402
+from factory import questions, repo as R, standards  # noqa: E402
 from factory.llm import LLM  # noqa: E402
 from factory.pipeline import Factory, FACTORY_DIR  # noqa: E402
 
@@ -37,11 +38,13 @@ def load_config(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["run", "status", "ping", "check"])
+    ap.add_argument("cmd", choices=["run", "status", "ping", "check", "answer"])
     ap.add_argument("--repo")
     ap.add_argument("--req", help="requirement markdown file")
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--id", help="answer: the question id, e.g. Q1")
+    ap.add_argument("--text", help="answer: your answer")
     ap.add_argument("--retry", action="store_true", help="resume, and give failed/skipped tasks a fresh set of attempts")
     ap.add_argument("--retry-task", action="append", metavar="ID",
                     help="like --retry, but only this failed/skipped task (repeat for more)")
@@ -56,7 +59,15 @@ def main():
             print("%-8s %-50s %.1fs -> %r" % (role, ", ".join("%s [%s]" % (m, k) for _, k, m in choices), time.time() - t, out[:40]))
         return
 
+    if a.cmd == "answer":
+        err = questions.answer(a.repo, a.id or "", a.text or "")
+        print(err or "Answer saved; the factory picks it up within 2 seconds.")
+        sys.exit(1 if err else 0)
     if a.cmd == "status":
+        for q in questions.open_questions(a.repo):
+            print("QUESTION %s (%ds left, then it decides: %s)\n  %s%s\n  answer: python3 run.py answer --repo %s --id %s --text '...'"
+                  % (q["id"], q["seconds_left"], q["default"], q["question"],
+                     "\n  options: " + " / ".join(q["options"]) if q["options"] else "", a.repo, q["id"]))
         st = json.load(open(os.path.join(a.repo, ".factory", "state.json")))
         print("phase:", st.get("phase"), "| heartbeat:", st.get("heartbeat", "-"))
         for t in st.get("tasks", []):
