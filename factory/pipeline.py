@@ -62,6 +62,53 @@ GITHUB = re.compile(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$")
 SMALL_FILE_HINT = "Send only what changes: a short SEARCH (2-6 lines) per change; an empty SEARCH with the complete file only for a new file or one under 25 lines."
 
 
+def near_files(files, missing, limit=6):
+    """Existing files a model probably meant when it asked for ones that don't exist: the same name in the same app first,
+    then the files in the same folder (a test folder's real helpers and setup), then the nearest existing folder above."""
+    def area(p):
+        parts = p.split("/")
+        return "/".join(parts[:2]) if parts[0] in ("apps", "packages", "services") and len(parts) > 2 else ""
+    out = []
+    for m in missing:
+        same_name = [f for f in files if os.path.basename(f) == os.path.basename(m)]
+        out += [f for f in same_name if area(f) == area(m)]
+        d = os.path.dirname(m)
+        while d:
+            here = [f for f in files if os.path.dirname(f) == d and not f.endswith((".snap", ".map"))]
+            if here:
+                out += sorted(here, key=lambda f: (not re.search(r"help|setup|fixture|util|factor|seed", f, re.I), f))
+                break
+            d = os.path.dirname(d)
+    return list(dict.fromkeys(f for f in out if f not in missing))[:limit]
+
+
+ERR_FILE = re.compile(r"(?:^|[\s:(])((?:[\w@.-]+/)*[\w@.-]+\.(?:tsx?|jsx?|py|go|java|kt|rb|rs|vue|svelte))[(:]\d+", re.M)
+
+
+def broke_other_files(feedback, touched):
+    """Errors reported in files this task did not change were caused by its change to something they use (a type,
+    a function's signature): say so, or the model keeps reworking its own file and never fixes the caller."""
+    if not feedback:
+        return ""
+    others = []
+    for p in dict.fromkeys(ERR_FILE.findall(feedback)):
+        if not any(t == p or t.endswith("/" + p) or p.endswith("/" + t) for t in touched):
+            others.append(p)
+    if not others:
+        return ""
+    return ("NOTE: the errors in %s are in file(s) you did NOT change. Your change to a shared type or function broke "
+            "their existing code. Fix it in one of two ways: keep your change compatible (make a new field optional, "
+            "keep the old signature), or edit those file(s) too with small SEARCH/REPLACE blocks. Do not rewrite your "
+            "own file again for this.\n\n" % ", ".join(others[:5]))
+
+
+def cut_reply(reply, finish):
+    """A reply that ended before its last edit block was closed: the model ran out of tokens or time."""
+    opened = len(re.findall(r"^<<<<<<< SEARCH", reply, re.M))
+    closed = len(re.findall(r"^>>>>>>> REPLACE", reply, re.M))
+    return finish == "length" or opened > closed
+
+
 def now():
     return dt.datetime.now().strftime("%H:%M:%S")
 
@@ -900,7 +947,7 @@ class Factory:
                      % (t["id"], t["title"], t["description"], ", ".join(t["files_to_change"]),
                         ", ".join(t["acceptance"]), t["tests"]))
         stds = self.standards_for(task_text, t["files_to_change"])
-        system, feedback, need_rounds, known_rounds = prompt("build"), None, 0, 0
+        system, feedback, need_rounds, known_rounds, talk_rounds = prompt("build"), None, 0, 0, 0
         max_attempts = 1 + self.cfg.get("max_fix_attempts", 3)
 
         while t["attempts"] < max_attempts:
@@ -927,10 +974,12 @@ class Factory:
                     else:
                         t["attempts"] += 1
                     files = R.list_files(self.repo, limit=3000)
-                    near = [f for f in files if any(os.path.basename(f) == os.path.basename(m) for m in missing)]
+                    near = near_files(files, missing)
                     example = "FILE: %s\n<<<<<<< SEARCH\n=======\n<complete file content>\n>>>>>>> REPLACE" % missing[0]
-                    feedback = ("%s does not exist yet, so there is nothing to show you. %s Reply with edit blocks now, "
-                                "for example:\n%s" % (", ".join(missing), ("If you meant an existing file, it is: %s (in CURRENT FILES)."
+                    feedback = ("%s does not exist, so there is nothing to show you. %s Reply with edit blocks now, "
+                                "for example:\n%s" % (", ".join(missing), ("These files DO exist there and are now in CURRENT FILES: %s. "
+                                                                         "Use them (import their helpers and fixtures) instead of "
+                                                                         "writing new ones; create a new file only for what they lack."
                                                                          % ", ".join(near)) if near else
                                                         "It is a NEW file: create it yourself with an empty SEARCH.", example))
                     read_set = list(dict.fromkeys(read_set + near + missing))
@@ -955,14 +1004,23 @@ class Factory:
                 self.log("need_known_files", id=t["id"])
                 continue
 
+            cut_off = cut_reply(reply, self.llm.last_finish)
+            if not blocks and not cut_off and talk_rounds < 1 and len(reply) < 3000:
+                # it only described what it will do ("Let me fix these issues:") and stopped: once free, ask for the edits
+                talk_rounds += 1
+                feedback = ("Your reply only DESCRIBED the fixes and stopped before any edit block. Do not explain. "
+                            "Reply now with ONLY the FILE/SEARCH/REPLACE edit blocks that make those fixes. " + SMALL_FILE_HINT)
+                system = prompt("fix")
+                self.log("no_edits_only_talk", id=t["id"])
+                continue
             t["attempts"] += 1
             if not blocks:
-                if self.llm.last_finish == "length" or ("SEARCH" in reply and "REPLACE" not in reply):
+                if cut_off:
                     feedback = ("Your reply was CUT OFF before >>>>>>> REPLACE because it was too long. Never copy whole "
                                 "files into SEARCH; " + SMALL_FILE_HINT)
                 else:
                     feedback = "Your reply had no valid edit blocks. Use the exact FILE/SEARCH/REPLACE format."
-                self.log("no_edits", id=t["id"], attempt=t["attempts"])
+                self.log("no_edits", id=t["id"], attempt=t["attempts"], cut_off=cut_off)
                 system = prompt("fix")
                 continue
 
@@ -973,6 +1031,12 @@ class Factory:
             touched.update(changed)
             read_set = list(dict.fromkeys(read_set + changed))
             ok, feedback = self.verify(sorted(touched), errs)
+            if not ok:
+                feedback = broke_other_files(feedback, sorted(touched)) + (feedback or "")
+            if cut_off and not ok:
+                self.log("reply_cut_off", id=t["id"], chars=len(reply))
+                feedback = ("Your reply was CUT OFF before it ended (too long), so its last edit was lost. Never copy whole "
+                            "files into SEARCH or REPLACE; " + SMALL_FILE_HINT + "\n\n" + (feedback or ""))
             self.log("task_check", id=t["id"], attempt=t["attempts"], ok=ok, changed=len(changed), apply_errors=len(errs),
                      **({} if ok else {"why": first_problem(feedback)}))
             if ok:

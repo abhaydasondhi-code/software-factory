@@ -7,6 +7,8 @@ Standard library only.
 import json
 import os
 import re
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -57,7 +59,8 @@ class LLM:
         self.stream = cfg.get("stream", True)   # stream replies, so the live log shows progress during long calls
         self.no_stream = set()                  # endpoints that refused streaming: use plain calls there
         self.progress_every = cfg.get("progress_every_s", 15)
-        self.call_max_s = cfg.get("call_max_s", 900)   # one call never takes longer than this, whatever the server does
+        self.call_max_s = cfg.get("call_max_s", 900)
+        self.stall_s = cfg.get("stall_s", 180)   # a reply that sends no new text for this long is given up   # one call never takes longer than this, whatever the server does
         self.deadline = None                            # epoch seconds: the run's end; no call runs past it
         self.retries = cfg.get("retries", 4)
         self.extra_headers = cfg.get("headers", {})
@@ -120,6 +123,20 @@ class LLM:
                 self.log("llm_no_stream", endpoint=endpoint)
                 return self._post(endpoint, model, messages, max_tokens, role, until)
             raise
+        dog = Watchdog(r, until, self.stall_s, self.call_max_s)
+        try:
+            data = self._read(r, stream, role, model, until, dog)
+            if dog.fired:   # the stream "ended" because the watchdog closed it: the reply is incomplete
+                raise CallTimeout(dog.fired)
+            return data
+        except (OSError, ValueError, AttributeError) as e:
+            if dog.fired:   # the watchdog closed a connection that hung or stopped sending text
+                raise CallTimeout(dog.fired) from e
+            raise
+        finally:
+            dog.stop()
+
+    def _read(self, r, stream, role, model, until, dog):
         with r:
             if not stream or "text/event-stream" not in (r.headers.get("Content-Type") or ""):
                 body = b""
@@ -128,12 +145,13 @@ class LLM:
                     if not chunk:
                         break
                     body += chunk
+                    dog.progress()
                     if time.time() > until:
                         raise CallTimeout("the model call took longer than %ds" % self.call_max_s)
                 return json.loads(body.decode())
-            return self._read_stream(r, role, model, until)
+            return self._read_stream(r, role, model, until, dog)
 
-    def _read_stream(self, r, role, model, until):
+    def _read_stream(self, r, role, model, until, dog=None):
         """Read a server-sent-events reply into the same shape as a plain reply, logging progress as it comes."""
         parts, thinking, finish, usage = [], 0, None, {}
         t0 = last = time.time()
@@ -157,6 +175,8 @@ class LLM:
                 d = ch.get("delta") or {}
                 if d.get("content"):
                     parts.append(d["content"])
+                    if dog:
+                        dog.progress()
                 thinking += len(d.get("reasoning_content") or d.get("reasoning") or "")
                 finish = ch.get("finish_reason") or finish
             if time.time() - last >= self.progress_every:
@@ -286,6 +306,41 @@ class LLM:
 
 
 CLOSED_MODEL = re.compile(r"claude|anthropic|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b", re.I)
+
+
+class Watchdog:
+    """Closes a model connection from outside when the call passes its time limit or stops sending text. A server that
+    trickles keep-alive bytes would otherwise hold a blocked read for as long as it likes (once 40 minutes)."""
+
+    def __init__(self, resp, until, stall_s, limit_s=0):
+        self.resp, self.until, self.stall_s, self.limit_s = resp, until, stall_s, limit_s
+        self.last, self.fired, self.done = time.time(), "", threading.Event()
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def progress(self):
+        self.last = time.time()
+
+    def stop(self):
+        self.done.set()
+
+    def _watch(self):
+        while not self.done.wait(2):
+            now = time.time()
+            if now > self.until:
+                self.fired = "the model call took longer than %ds" % self.limit_s
+            elif self.stall_s and now - self.last > self.stall_s:
+                self.fired = "the model sent nothing new for %ds" % self.stall_s
+            if self.fired:
+                try:
+                    sock = self.resp.fp.raw._sock
+                    sock.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    self.resp.close()
+                except Exception:
+                    pass
+                return
 
 
 MAX_TOKENS_CAP = re.compile(r"max_tokens`? must be (?:less than or equal to|<=|at most) `?(\d+)", re.I)

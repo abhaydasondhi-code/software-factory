@@ -52,5 +52,22 @@ f.issue_sources = lambda: []
 f.mark_old_change_requests()
 check("a committed change request from an earlier run is not redone", len(f.state["seen_cr_hashes"]) == 1)
 check("a new change request still counts", "change_request_already_done" in logs)
+from factory.pipeline import cut_reply
+whole = "FILE: a.ts\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n"
+check("a complete reply is not cut off", not cut_reply(whole, "stop"))
+check("a reply that stops inside an edit block is cut off", cut_reply(whole + "FILE: b.ts\n<<<<<<< SEARCH\nconst a =", None))
+check("a reply stopped by the token limit is cut off", cut_reply(whole, "length"))
+check("a reply that only talks is not cut off", not cut_reply("Let me fix these issues:", "stop"))
+from factory.pipeline import near_files
+fl = ["apps/web/src/test/setup.ts", "apps/api/test/helpers.ts", "apps/api/test/global-setup.ts", "apps/api/test/auth.test.ts", "apps/api/src/app.ts"]
+nf = near_files(fl, ["apps/api/test/setup.ts", "apps/api/test/fixtures.ts"])
+check("a missing test file points to the same app's real test helpers", nf[:2] == ["apps/api/test/global-setup.ts", "apps/api/test/helpers.ts"])
+check("never to another app's file of the same name", "apps/web/src/test/setup.ts" not in nf)
+check("a missing file in a new folder points to the nearest existing one", near_files(fl, ["apps/api/src/services/x.ts"]) == ["apps/api/src/app.ts"])
+from factory.pipeline import broke_other_files
+fb = "apps/api build: src/routes/voyages.ts(89,47): error TS2345: Property 'cleaningHours' is missing\napps/api build: src/services/autoPlan.ts(12,3): error TS2552"
+note = broke_other_files(fb, ["apps/api/src/services/autoPlan.ts"])
+check("an error in a file the task did not change is pointed out", "src/routes/voyages.ts" in note and "autoPlan" not in note)
+check("no note when every error is in the task's own files", broke_other_files(fb, ["apps/api/src/services/autoPlan.ts", "apps/api/src/routes/voyages.ts"]) == "")
 print("\n%d failed" % len(fails) if fails else "\nall passed")
 sys.exit(1 if fails else 0)

@@ -26,6 +26,18 @@ class Trickle(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.send_response(200)
         stream = body.get("stream")
+        if body["model"] in ("keepalive", "silent"):   # headers, then only keep-alive comments, or nothing at all
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                for _ in range(600):
+                    if body["model"] == "keepalive":
+                        self.wfile.write(b": OPENROUTER PROCESSING\n\n")
+                        self.wfile.flush()
+                    time.sleep(0.5)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
         self.end_headers()
         try:
@@ -85,6 +97,18 @@ try:
 except LLMError as e:
     ok = "time limit is up" in str(e)
 check("after the run's end, no new call starts", ok and time.time() - t0 < 1)
+for model in ("keepalive", "silent"):
+    c = LLM({"base_url": url, "models": {"default": model}, "retries": 1, "call_max_s": 600, "stall_s": 3, "stream": True},
+            lambda e, **k: logs.append((e, k)))
+    t0 = time.time()
+    try:
+        c.chat("build", "s", "u")
+        ok = False
+    except LLMError as e:
+        ok = "nothing new" in str(e)
+    took = time.time() - t0
+    check("a stream that %s is given up after the stall limit (%.1fs)" % ("only sends keep-alives" if model == "keepalive"
+          else "sends nothing", took), ok and took < 12)
 srv.shutdown()
 print("\n%d failed" % len(fails) if fails else "\nall passed")
 sys.exit(1 if fails else 0)
