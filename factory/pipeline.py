@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import edits, questions as Q, redact, repo as R, standards, web_check
+from . import edits, questions as Q, redact, repo as R, setup_repair as SR, standards, web_check
 from .floor import Floor, test_counts
 from .llm import LLM, LLMError, extract_json
 from .report import write_report
@@ -122,6 +122,7 @@ class Factory:
             self.llm.deadline = self.hard_stop.timestamp() - 60
         if resume:
             self.llm.usage_by_model.update(self.state.get("llm_usage_by_model") or {})
+        redact.EXTRA_ENV.update(self.state.get("setup_env") or {})   # a resumed run keeps the setup repairs
         self.git_token = (os.environ.get("FACTORY_GIT_TOKEN") or cfg.get("git_token") or "").strip()
         redact.add(self.git_token, os.environ.get("FACTORY_FLOOR_TOKEN"), (cfg.get("floor") or {}).get("token"))
         self.status = "working"
@@ -545,26 +546,150 @@ class Factory:
                 for k in ("install", "build", "lint", "typecheck", "test", "db_up", "db")}
         self.state["stack"], self.state["commands"] = stack, cmds
         self.log("setup", stack=",".join(stack), commands=json.dumps(cmds))
+        made = SR.create_env_files(self.repo)
+        if made:
+            self.setup_fix("created %s from the example file (git ignores it)" % ", ".join(made))
         if cmds.get("db_up"):     # API tests need the database: start it before the baseline, or they would never gate
             code, out = R.sh(cmds["db_up"], self.repo, timeout=300)
+            if code and SR.PORT_BUSY.search(out) and self.free_ports():
+                R.sh(cmds["db_up"].replace(" up -d", " up -d --force-recreate", 1), self.repo, timeout=300)
+                code, out = R.sh(cmds["db_up"], self.repo, timeout=300)
             self.log("db_up", ok=code == 0, output=R.tail(out, 300) if code else "")
         if cmds.get("install"):
             code, out = R.sh(cmds["install"], self.repo, timeout=self.cfg.get("install_timeout_s", 900))
             self.log("install", ok=code == 0, output=R.tail(out, 300) if code else "")
         if cmds.get("db"):
             code, out = R.sh(cmds["db"], self.repo, timeout=300)
+            self.state["db_reset_ok"] = code == 0
             self.log("db_reset", ok=code == 0, output=R.tail(out, 300) if code else "")
         base = R.run_checks(self.repo, cmds, self.check_timeout())
         for k in [k for k, v in base.items() if not v["ok"]]:   # once more: a slow database or a flaky test is not a red baseline
             base[k] = R.run_checks(self.repo, {k: cmds[k]}, self.check_timeout())[k]
+        base = self.repair_setup(cmds, base)
         self.note_tests(base)
         self.state["baseline_checks"] = {k: {"ok": v["ok"], "cmd": v["cmd"], "output": "" if v["ok"] else v["output"][-1500:]}
                                          for k, v in base.items()}
         # A check that already fails at baseline can't gate tasks; it's reported instead.
         self.state["gating"] = [k for k, v in base.items() if v["ok"]]
         self.log("baseline", **{k: v["ok"] for k, v in base.items()})
+        self.prove_app_starts()
         self.state["phase"] = "analyze"
         self.save()
+
+    # ------------------------------------------------------------------ setup repair
+    def setup_fix(self, what):
+        self.state.setdefault("setup_fixes", []).append(what)
+        self.log("setup_fix", detail=what)
+
+    def free_ports(self):
+        """The database could not start because another project's container holds its port: stop that container
+        (it can be started again; the report says how). Off with stop_conflicting_containers: false."""
+        if not self.cfg.get("stop_conflicting_containers", True):
+            self.log("port_busy", detail="another container holds the database port; stop_conflicting_containers is off")
+            return False
+        stopped = []
+        for port in SR.compose_ports(self.repo):
+            for name, _ in SR.containers_on_port(port, SR.compose_project(self.repo)):
+                if subprocess.run(["docker", "stop", "-t", "10", name], capture_output=True, timeout=60).returncode == 0:
+                    stopped.append(name)
+                    self.setup_fix("stopped docker container %s, which held port %d (start it again with `docker start %s`)"
+                                   % (name, port, name))
+        return bool(stopped)
+
+    def repair_setup(self, cmds, base):
+        """Red checks on a fresh clone are usually setup, not code: apply known fixes, then let the setup agent
+        propose setup commands from an allowlist, and run the red checks again. At most three rounds."""
+        for round_no in range(1, 4):
+            red = {k: v for k, v in base.items() if not v["ok"]}
+            if not red:
+                break
+            outputs = [v["output"][-3000:] for v in red.values()]
+            acted = False
+            fixes = SR.known_env_fixes(outputs)
+            if fixes:
+                redact.EXTRA_ENV.update(fixes)
+                self.state.setdefault("setup_env", {}).update(fixes)
+                self.setup_fix("set %s for every command (a known fix for this error)"
+                               % ", ".join("%s=%s" % kv for kv in fixes.items()))
+                acted = True
+            made = SR.create_env_files(self.repo)
+            if made:
+                self.setup_fix("created %s from the example file" % ", ".join(made))
+                acted = True
+            if not acted and self.cfg.get("setup_agent", True) and (self.time_left() is None or self.time_left() > 600):
+                acted = self.setup_agent(cmds, red)
+            if not acted:
+                break
+            if cmds.get("db") and not self.state.get("db_reset_ok"):
+                code, out = R.sh(cmds["db"], self.repo, timeout=300)
+                self.state["db_reset_ok"] = code == 0
+                self.log("db_reset", ok=code == 0, output=R.tail(out, 300) if code else "")
+            again = R.run_checks(self.repo, {k: cmds[k] for k in red}, self.check_timeout())
+            base.update(again)
+            self.log("setup_repair", round=round_no, fixed=",".join(k for k in red if base[k]["ok"]) or "-",
+                     still_red=",".join(k for k in red if not base[k]["ok"]) or "-")
+        return base
+
+    def setup_agent(self, cmds, red):
+        scripts = ""
+        try:
+            scripts = json.dumps(json.load(open(os.path.join(self.repo, "package.json"))).get("scripts") or {}, indent=1)
+        except (OSError, ValueError):
+            pass
+        done = [cmds[k] for k in ("db_up", "install", "db") if cmds.get(k)]
+        user = ("README:\n%s\n\nPACKAGE SCRIPTS:\n%s\n\nFILES AT THE TOP: %s\n\nALREADY RAN: %s\n\nFAILING CHECKS:\n%s"
+                % (SR.readme_setup(self.repo), scripts, ", ".join(sorted(os.listdir(self.repo)))[:1500], "; ".join(done) or "-",
+                   "\n\n".join("`%s` failed:\n%s" % (v["cmd"], v["output"][-2500:]) for v in red.values())))
+        try:
+            data = self.ask_json("analyze", prompt("setup"), user, "commands")
+        except (LLMError, ValueError) as e:
+            self.log("setup_agent_failed", error=str(e)[:200])
+            return False
+        self.log("setup_agent", diagnosis=str(data.get("diagnosis", ""))[:200], code_problem=bool(data.get("code_problem")))
+        if data.get("code_problem"):
+            return False
+        acted = False
+        env = {k: str(v) for k, v in (data.get("env") or {}).items()
+               if re.match(r"^[A-Z][A-Z0-9_]*$", str(k)) and not redact.SECRET_NAME.search(str(k))}
+        if env:
+            redact.EXTRA_ENV.update(env)
+            self.state.setdefault("setup_env", {}).update(env)
+            self.setup_fix("set %s (setup agent: %s)" % (", ".join(env), str(data.get("diagnosis", ""))[:120]))
+            acted = True
+        for cmd in [str(c) for c in (data.get("commands") or [])][:6]:
+            if not SR.command_allowed(cmd):
+                self.log("setup_command_refused", cmd=cmd[:120])
+                continue
+            code, out = R.sh(cmd, self.repo, timeout=600)
+            self.log("setup_command", cmd=cmd[:120], ok=code == 0, output=R.tail(out, 200) if code else "")
+            if code == 0:
+                self.setup_fix("ran `%s` (setup agent: %s)" % (cmd, str(data.get("diagnosis", ""))[:120]))
+                acted = True
+        return acted
+
+    def prove_app_starts(self):
+        """Before any work: the app must start and serve its page, or nobody can try what the factory builds."""
+        if not (self.cfg.get("browser_check", True) and self.cfg.get("app_check", True)):
+            return
+        try:
+            app = web_check.detect_app(self.repo, self.cfg.get("app"))
+        except Exception:
+            app = None
+        if not app:
+            return
+        log_path = os.path.join(self.fdir, "app-setup.log")
+        try:
+            p, url = web_check.start_app(self.repo, app, log_path, wait_s=120)
+        except RuntimeError as e:
+            self.state["app_check"] = {"ok": False, "command": app["command"], "error": str(e)[:400]}
+            self.log("app_check", ok=False, error=str(e)[:200])
+            return
+        try:
+            clashes = web_check.port_clashes(p, log_path, settle_s=3)
+        finally:
+            web_check.stop_app(p)
+        self.state["app_check"] = {"ok": True, "command": app["command"], "url": url, "clashes": clashes}
+        self.log("app_check", ok=True, url=url, clashes=len(clashes))
 
     # ------------------------------------------------------------------ standards in prompts
     def org(self):

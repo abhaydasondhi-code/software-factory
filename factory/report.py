@@ -47,7 +47,7 @@ def criterion_verdicts(s):
 
 
 STAGE_TEXT = [
-    ("setup", "Opens the repo, detects the stack and its commands, starts the database, and runs the existing checks once to get a baseline."),
+    ("setup", "Opens the repo, detects the stack and its commands, creates missing env files from their examples, starts the database, and runs the existing checks once to get a baseline. Red checks are repaired as setup first (known fixes, then a setup agent limited to setup commands), and the app is started once to prove it runs."),
     ("analyze", "The business analyst turns the requirement into numbered acceptance criteria and writes down every assumption."),
     ("plan", "The planner splits the work into small tasks; code checks that every criterion is covered by a task."),
     ("build", "For each task the coder writes edits, then the gates run: edits apply, standards rules, type check, lint, tests, build. "
@@ -155,6 +155,13 @@ def write_report(f):
         if k in base or k in fin:
             L.append("| %s | `%s` | %s | %s |" % (k, (base.get(k) or fin.get(k))["cmd"],
                                                  _ok(base[k]["ok"]) if k in base else "-", _ok(fin[k]["ok"]) if k in fin else "-"))
+    if s.get("setup_fixes"):
+        L.append("\n**Setup, repaired by the factory before any work** (a fresh clone did not pass its own checks at first):\n")
+        L.extend("- %s" % f for f in s["setup_fixes"])
+    ac = s.get("app_check")
+    if ac:
+        L.append("\n**The app starts:** %s" % ("yes, `%s` served its page at %s." % (ac["command"], ac["url"]) if ac.get("ok")
+                                                else "no. `%s`: %s" % (ac.get("command"), ac.get("error", "")[:300])))
     fc = s.get("fresh_clone")
     if fc:
         L.append("\n**From a fresh clone** (install, reset the database, type check, test, build): %s"

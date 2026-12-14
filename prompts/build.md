@@ -23,3 +23,4 @@ Rules:
 
 - Import only files that exist in CURRENT FILES or that you create in this reply, and only packages in package.json. Never invent paths like @/components/ui/Button.
 - Change only this task's part of the app (its files to change). Another task builds the other parts.
+- If the project has real-database tests (a seeded test database), test API and query changes there, with the seeded data, not only with hand-made objects.

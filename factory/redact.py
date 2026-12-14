@@ -29,9 +29,13 @@ def scrub(text):
     return text
 
 
+EXTRA_ENV = {}   # set by the setup repair (for example a NODE_OPTIONS flag): every project command gets it
+
+
 def project_env(**extra):
     keep = {k.strip() for k in os.environ.get("FACTORY_PASS_ENV", "").split(",") if k.strip()}
     env = {k: v for k, v in os.environ.items()
            if k in keep or not (SECRET_NAME.search(k) or (k.startswith("FACTORY_") and k != "FACTORY_NO_NOTIFY"))}
+    env.update(EXTRA_ENV)
     env.update({k: str(v) for k, v in extra.items()})
     return env

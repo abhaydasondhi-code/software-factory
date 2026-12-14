@@ -51,6 +51,7 @@ class LLM:
         self.models = cfg["models"]
         self.temperature = cfg.get("temperature", 0.2)
         self.max_tokens = cfg.get("max_tokens", 4096)
+        self.token_caps = {}   # models that told us their largest max_tokens
         self.reasoning_effort = cfg.get("reasoning_effort", "off")
         self.timeout = cfg.get("timeout_s", 300)
         self.stream = cfg.get("stream", True)   # stream replies, so the live log shows progress during long calls
@@ -224,7 +225,7 @@ class LLM:
                         if attempt == 0:
                             self.log("llm_start", role=role, model=model, endpoint=endpoint,
                                      prompt_chars=len(system) + len(user))
-                        data = self._post(endpoint, model, messages, max_tokens, role)
+                        data = self._post(endpoint, model, messages, min(max_tokens, self.token_caps.get(model, max_tokens)), role)
                     finally:
                         self.active -= 1
                     choice = data["choices"][0]
@@ -252,6 +253,12 @@ class LLM:
                         self.log("llm_skip_model", role=role, model=model, reason="request too large" if too_big(e.code, full)
                                  else "daily limit reached", detail=detail[:160])
                         break
+                    cap = MAX_TOKENS_CAP.search(full)
+                    if e.code == 400 and cap and int(cap.group(1)) < self.token_caps.get(model, max_tokens):
+                        # the model allows smaller replies than we asked for: ask again within its limit
+                        self.token_caps[model] = int(cap.group(1))
+                        self.log("llm_max_tokens_capped", role=role, model=model, max_tokens=int(cap.group(1)))
+                        continue
                     if e.code == 429:
                         wait = retry_after(e, full)
                         if self.deadline and time.time() + wait >= self.deadline:
@@ -279,6 +286,9 @@ class LLM:
 
 
 CLOSED_MODEL = re.compile(r"claude|anthropic|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b", re.I)
+
+
+MAX_TOKENS_CAP = re.compile(r"max_tokens`? must be (?:less than or equal to|<=|at most) `?(\d+)", re.I)
 
 
 def too_big(code, text):

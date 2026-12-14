@@ -24,7 +24,8 @@ def check(name, ok):
 
 class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
-        model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        model = body["model"]
         calls.append((model, time.time()))
         if model == "big":       # Groq: the request alone is over the per-minute limit
             return self.reply(413, {"error": {"message": "Request too large for model `big` on tokens per minute (TPM): Limit 8000, Requested 9500"}})
@@ -34,6 +35,8 @@ class Provider(BaseHTTPRequestHandler):
             return self.reply(402, {"error": {"message": "Insufficient credits. Add more using https://openrouter.ai/settings/credits"}})
         if model == "daily":     # OpenRouter's free tier, used up for today
             return self.reply(429, {"error": {"message": "Rate limit exceeded: free-models-per-day."}})
+        if model == "small" and body["max_tokens"] > 16384:   # Groq's qwen: a smaller reply limit than we ask for
+            return self.reply(400, {"error": {"message": "`max_tokens` must be less than or equal to `16384`, the maximum value for `max_tokens` is less than the `context_window` for this model"}})
         if model == "busy" and sum(1 for m, _ in calls if m == "busy") == 1:
             return self.reply(429, {"error": {"message": "Rate limit reached. Please try again in 1.2s."}}, {"retry-after": "1"})
         self.reply(200, {"choices": [{"message": {"content": "ok from " + model}, "finish_reason": "stop"}], "usage": {}})
@@ -70,6 +73,12 @@ for first, why in (("big", "413 too large"), ("tpm", "429 with Requested > Limit
 out, took = ask(["busy", "good"])
 check("429 'try again' -> waits as asked, same model succeeds (%.1fs)" % took, out == "ok from busy" and 1 <= took < 4)
 check("the wait is in the live log", any(e == "llm_rate_limited" for e, _ in logs))
+calls.clear()
+c = LLM({"base_url": url, "models": {"default": ["small"]}, "stream": False, "max_tokens": 32768}, lambda e, **k: logs.append((e, k)))
+out = c.chat("build", "s", "u")
+check("a model with a smaller max_tokens limit is asked again within it", out == "ok from small" and len(calls) == 2)
+c.chat("build", "s", "u")
+check("the limit is remembered for later calls", len(calls) == 3)
 srv.shutdown()
 print("\n%d failed" % len(fails) if fails else "\nall passed")
 sys.exit(1 if fails else 0)
