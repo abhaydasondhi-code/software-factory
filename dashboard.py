@@ -394,6 +394,8 @@ def create_run(body):
     minutes = int(body.get("minutes") or 30)
     watch = int(body.get("watch_minutes") or 0)
     cfg["hard_stop"] = "%dm" % minutes
+    if str(body.get("push_branch") or "").strip():   # e.g. work after a hand-in, without touching main
+        cfg["push_branch"] = str(body["push_branch"]).strip()
     cfg["watch_until"] = "%dm" % watch if watch else ""
     cfg["watch_interval_s"] = 10
     cmds = dict(cfg.get("commands") or {})

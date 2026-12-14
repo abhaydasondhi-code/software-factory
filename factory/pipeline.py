@@ -129,10 +129,20 @@ class Factory:
         self.floor = Floor(cfg, self.floor_snapshot, self.log)
         if resume:
             self.log("resume", phase=self.state.get("phase"))
+            self.set_aside_leftovers()
             if not retry:
                 self.add_human("restart", "a person restarted the run")
         if retry and self.state.get("tasks") is not None:
             self.prepare_retry(retry_only)
+
+    def set_aside_leftovers(self):
+        """Work is committed after every task, so uncommitted changes on resume are the remains of an interrupted
+        task. They would break the next task's build; keep them in a git stash instead of deleting them."""
+        _, out = R.git(self.repo, "status", "--porcelain")
+        if not out.strip():
+            return
+        code, _ = R.git(self.repo, "stash", "push", "-u", "-q", "-m", "factory: leftovers of an interrupted task")
+        self.log("leftovers_set_aside", files=len(out.strip().splitlines()), ok=code == 0)
 
     def prepare_retry(self, only=None):
         """Give failed and skipped tasks a fresh set of attempts; redo the acceptance tests if they did not pass.
@@ -528,6 +538,7 @@ class Factory:
             name = "factory/run-" + self.start.strftime("%H%M")
             R.git(self.repo, "checkout", "-q", "-b", name)
             self.state["branch"] = name
+        self.mark_old_change_requests()
         _, self.state["base_commit"] = R.git(self.repo, "rev-parse", "HEAD")
         stack, detected = R.detect_stack(self.repo)
         cmds = {k: self.cfg.get("commands", {}).get(k) or detected.get(k, "")
@@ -722,6 +733,23 @@ class Factory:
             self.run_task(pending[0])
             self.save()
 
+    DELETE_RE = re.compile(r"rmSync\s*\(|\brm\s*\(|rmdirSync\s*\(|rimraf|\brm\s+-r|shutil\.rmtree|fs\.rm\b|unlinkSync\s*\(")
+    TEMP_RE = re.compile(r"tmpdir\s*\(|mkdtemp|tempfile|/tmp/|os\.tmpdir|TemporaryDirectory")
+
+    def no_deleting(self, t, blocks):
+        """A test the model wrote once deleted the whole project. Code that deletes files or folders is only accepted
+        when it works inside a temporary directory it makes itself."""
+        keep, errs = [], []
+        for b in blocks:
+            body = b[2]
+            if self.DELETE_RE.search(body) and not self.TEMP_RE.search(body):
+                errs.append("%s: this code deletes files or folders outside a temporary directory, so it was not applied. "
+                            "Delete only inside a directory made with fs.mkdtempSync(path.join(os.tmpdir(), ...)), or not at all." % b[0])
+                self.log("unsafe_delete", id=t["id"], file=b[0])
+                continue
+            keep.append(b)
+        return keep, errs
+
     def in_scope(self, t, blocks):
         """In a monorepo, keep a task to its own app: edits to another app (apps/web from an apps/api task) are dropped.
         A broken change there would fail the whole build and take a correct change down with it."""
@@ -747,7 +775,7 @@ class Factory:
                      % (t["id"], t["title"], t["description"], ", ".join(t["files_to_change"]),
                         ", ".join(t["acceptance"]), t["tests"]))
         stds = self.standards_for(task_text, t["files_to_change"])
-        system, feedback, need_rounds = prompt("build"), None, 0
+        system, feedback, need_rounds, known_rounds = prompt("build"), None, 0, 0
         max_attempts = 1 + self.cfg.get("max_fix_attempts", 3)
 
         while t["attempts"] < max_attempts:
@@ -792,8 +820,12 @@ class Factory:
                     read_set = list(dict.fromkeys(read_set + unseen[:4]))
                     self.log("need_files", id=t["id"], files=",".join(unseen[:4]))
                     continue
-                t["attempts"] += 1                     # it asked for files it already has: push it to answer
-                feedback = "You already have %s in CURRENT FILES above. Reply with edit blocks now. %s" % (", ".join(need), SMALL_FILE_HINT)
+                known_rounds += 1                      # it asked for files it already has: put them first, push it to answer
+                if known_rounds > 2:                   # twice is free; asking again costs an attempt
+                    t["attempts"] += 1
+                read_set = list(dict.fromkeys([p for p in need if p in read_set] + read_set))
+                feedback = ("You already have %s: it is now FIRST in CURRENT FILES above. Do not ask for files again. "
+                            "Reply with edit blocks now. %s" % (", ".join(need), SMALL_FILE_HINT))
                 system = prompt("fix")
                 self.log("need_known_files", id=t["id"])
                 continue
@@ -810,7 +842,9 @@ class Factory:
                 continue
 
             blocks = self.in_scope(t, blocks)
+            blocks, unsafe = self.no_deleting(t, blocks)
             changed, errs = edits.apply(self.repo, blocks)
+            errs = errs + unsafe
             touched.update(changed)
             read_set = list(dict.fromkeys(read_set + changed))
             ok, feedback = self.verify(sorted(touched), errs)
@@ -879,6 +913,19 @@ class Factory:
             if code == 0 and out.strip():
                 found.append(("cr_command", out))
         return found + self.issue_sources()
+
+    def mark_old_change_requests(self):
+        """Change request files already committed when a run starts were handled by an earlier run: only new or
+        edited ones become tasks."""
+        for src, text in self.cr_sources():
+            if src.startswith("issue#") or src == "cr_command" or not text.strip():
+                continue
+            rel = os.path.relpath(src, self.repo)
+            if R.git(self.repo, "ls-files", "--error-unmatch", rel)[0] == 0:
+                h = hashlib.sha1(text.strip().encode()).hexdigest()
+                if h not in self.state.setdefault("seen_cr_hashes", []):
+                    self.state["seen_cr_hashes"].append(h)
+                    self.log("change_request_already_done", file=rel)
 
     def check_change_requests(self):
         for src, text in self.cr_sources():
